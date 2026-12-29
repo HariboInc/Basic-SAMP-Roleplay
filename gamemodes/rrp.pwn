@@ -5,9 +5,27 @@
 				You may not:
 				            Delete the credits
 				            Claim this script as yours
+
+			Spydah(TM) is a trademark of Spydah / Haribo Inc.
+			Keep the name and the credits in every copy of this gamemode.
 */
 
-#include <a_samp>
+// Two builds from this one file: compile rrp.pwn for SA-MP 0.3.7, or rrp_openmp.pwn for open.mp.
+#if defined SPYDAH_OPENMP
+	#include <open.mp>
+#else
+	#include <a_samp>
+	// The SA-MP include declares its text parameters without const (warning 239 on every literal).
+	#pragma warning disable 239
+
+	// open.mp names and tags the code below uses, for the older include.
+	#define WEAPON:
+	#define PLAYER_STATE:
+	#define WEAPON_FIST             0
+	#define TEXT_DRAW_FONT_1        1
+	#define TextDrawColour          TextDrawColor
+	#define TextDrawBackgroundColour TextDrawBackgroundColor
+#endif
 #include <sii>
 #include <zcmd>
 #include <sscanf2>
@@ -15,7 +33,8 @@
 #include <foreach>
 // defines
 
-#define SERVER_MOTD "Welcome to Basic Roleplay! Have fun."
+#define SPYDAH_TRADEMARK    "Spydah(TM)"
+#define SERVER_MOTD         "Welcome to Basic Roleplay! Have fun."
 #define MAX_GANGS              7
 
 // Dialog Defines
@@ -28,6 +47,17 @@
 #define DIALOG_MSG       8888
 #define DIALOG_BUGS         6
 #define DIALOG_UPDATES      7
+
+// Money and hospital
+#define SALARY_CIVILIAN 500
+#define SALARY_FACTION  1000
+#define PAY_MINUTES     60
+#define DMV_FEE         100
+#define HOSPITAL_BILL   500
+#define HOSPITAL_TIME   30
+#define HOSPITAL_X      -1514.6587
+#define HOSPITAL_Y      2520.3618
+#define HOSPITAL_Z      55.8500
 
 // Color Defines
 
@@ -51,11 +81,13 @@ forward SavePlayerData(playerid);
 forward LoadPlayerData(playerid);
 forward ShowStatsForPlayer(playerid,targetid);
 forward ServerSettings();
-forward SendNearByMessage(playerid, color, str[], Float:radius);
+forward SendNearByMessage(playerid, color, const str[], Float:radius);
 forward LoadObjects();
-forward SendFactionMessage(playerid, color, str[]);
-forward SendGangMessage(playerid, color, str[]);
+forward SendFactionMessage(playerid, color, const str[]);
+forward SendGangMessage(playerid, color, const str[]);
 forward LoadGangs();
+forward PayTimer();
+forward LeaveHospital(playerid);
 
 // Player Stats
 
@@ -66,6 +98,8 @@ enum PlayerInfo
 	 Gender,
 	 Age,
 	 Money,
+	 Bank,
+	 PayMinutes,
 	 LastSkin,
 	 AdminLevel,
 	 Banned,
@@ -96,10 +130,13 @@ enum PlayerInfo
 	 Float: LastA,
 }
 new PlayerStat[MAX_PLAYERS][PlayerInfo];
-new PlayerText:MyTD[MAX_PLAYERS];
+
 new Text:AreaMotd;
-new GMX1[MAX_PLAYERS];
+new bool:RestoreVitals[MAX_PLAYERS]; // saved health and armour, set at the first spawn
+
 new LastCar[MAX_PLAYERS];
+new HospitalTimer[MAX_PLAYERS];
+new VehicleLock[MAX_VEHICLES]; // player ID + 1 of who locked it, 0 = open
 
 new SDCar[20];
 new EMSCar[20];
@@ -107,7 +144,57 @@ new GOVCar[10];
 // DMV
 new DMVCar[5];
 new LicenseTest[MAX_PLAYERS];
-new CP[MAX_PLAYERS];
+new CP[MAX_PLAYERS]; // next point of the driving test, counted from 1; 0 = no test
+
+// Driving test, around Fort Carson and back
+new const Float:DrivingRoute[][3] =
+{
+	{-1260.7194, 2694.6663, 49.8266},
+	{-1317.6917, 2660.4553, 49.9034},
+	{-1374.3701, 2610.0176, 53.8429},
+	{-1413.9224, 2603.1677, 55.4211},
+	{-1439.6835, 2673.0615, 55.4306},
+	{-1483.0125, 2673.7649, 55.4350},
+	{-1532.4152, 2673.7100, 55.4324},
+	{-1548.4847, 2612.7024, 55.4332},
+	{-1527.3284, 2548.5583, 55.4337},
+	{-1493.8063, 2586.9353, 55.4354},
+	{-1438.9851, 2598.8762, 55.4351},
+	{-1391.0577, 2599.1448, 55.2371},
+	{-1422.2595, 2510.6897, 61.6368},
+	{-1408.8035, 2293.3911, 54.7593},
+	{-1345.4774, 2115.6318, 48.5341},
+	{-1326.6051, 1981.4150, 50.9583},
+	{-1183.9515, 1807.6354, 40.4953},
+	{-1045.7943, 1843.8173, 55.6865},
+	{-893.6824, 1790.1135, 59.8250},
+	{-870.5801, 1929.3770, 59.8574},
+	{-497.8629, 1985.6002, 59.9409},
+	{-401.4277, 2077.2068, 61.4113},
+	{-459.3476, 1979.6223, 79.9793},
+	{-470.2452, 1784.1230, 74.0922},
+	{-430.1774, 1871.5712, 62.1439},
+	{-404.9424, 1744.2050, 41.7759},
+	{-377.3472, 1293.5734, 24.5122},
+	{-110.0201, 1251.7935, 15.9808},
+	{173.5700, 1143.9146, 13.9842},
+	{255.5711, 1214.2163, 15.3655},
+	{376.8543, 1492.8822, 8.9911},
+	{505.5781, 1659.4467, 13.1762},
+	{584.1212, 1819.5228, 13.6795},
+	{608.7386, 2048.9285, 36.2321},
+	{509.9402, 2357.4634, 29.8565},
+	{273.9745, 2288.2498, 24.7684},
+	{-13.2794, 2302.7749, 24.5106},
+	{-521.4971, 2428.2092, 58.3551},
+	{-730.0899, 2615.9016, 67.4429},
+	{-696.9487, 2684.7356, 56.3441},
+	{-761.1194, 2696.5459, 47.9677},
+	{-775.5515, 2720.2551, 45.0647},
+	{-1049.2953, 2709.6973, 45.6144},
+	{-1270.4656, 2671.1289, 48.4106},
+	{-1267.1816, 2697.7236, 49.8040}
+};
 
 enum GangInfo
 {
@@ -130,36 +217,33 @@ new GangStat[MAX_GANGS][GangInfo];
 main()
 {
 	print("----------------------------------");
-	print(" Basic Roleplay By Spydah");
+	print(" Basic Roleplay by " SPYDAH_TRADEMARK);
 	print("----------------------------------");
 }
 
 public OnGameModeInit()
 {
-	SetGameModeText("B:RP v1.0");
-	EnableStuntBonusForAll(0);
+	SetGameModeText("B:RP v1.1 by Spydah");
+	EnableStuntBonusForAll(false);
 	DisableInteriorEnterExits();
-	ShowPlayerMarkers(0);
-	AllowInteriorWeapons(1);
+	ShowPlayerMarkers(PLAYER_MARKERS_MODE_OFF);
+	AllowInteriorWeapons(true);
 	
 	//textdraws
-	AreaMotd = TextDrawCreate(170.000000, 330.000000, "Basic Roleplay V1.0 By Spydah");
-	TextDrawBackgroundColor(AreaMotd, 255);
-	TextDrawFont(AreaMotd, 1);
+	AreaMotd = TextDrawCreate(170.000000, 330.000000, "Basic Roleplay V1.1 by " SPYDAH_TRADEMARK);
+	TextDrawBackgroundColour(AreaMotd, 255);
+	TextDrawFont(AreaMotd, TEXT_DRAW_FONT_1);
 	TextDrawLetterSize(AreaMotd, 0.500000, 2.000000);
-	TextDrawColor(AreaMotd, -1);
+	TextDrawColour(AreaMotd, -1);
 	TextDrawSetOutline(AreaMotd, 0);
-	TextDrawSetProportional(AreaMotd, 1);
+	TextDrawSetProportional(AreaMotd, true);
 	TextDrawSetShadow(AreaMotd, 2);
 	
 	LoadObjects();
 	LoadGangs();
 	LoadStaticVehicles();
-	return 1;
-}
-
-public OnGameModeExit()
-{
+	ManualVehicleEngineAndLights(); // engines are started with /engine
+	SetTimer("PayTimer", 60000, true);
 	return 1;
 }
 
@@ -167,11 +251,7 @@ public OnPlayerRequestClass(playerid, classid)
 {
 	SetPlayerCameraPos(playerid, -1499.7142, 2769.0830, 97.1839);
 	SetPlayerCameraLookAt(playerid, -1499.5210, 2768.0774, 96.8166);
-	SetPlayerInterior(playerid, 0);
-    SetPlayerVirtualWorld(playerid, playerid+0);
-	TogglePlayerControllable(playerid, false);
-	if(PlayerStat[playerid][Logged] == 1 && PlayerStat[playerid][FullyRegistered] == 1) return LoadPlayerData(playerid);
-	return 1;
+	return EnterWorld(playerid);
 }
 
 public OnPlayerConnect(playerid)
@@ -228,10 +308,6 @@ public OnPlayerConnect(playerid)
 	RemoveBuildingForPlayer(playerid, 3243, -840.3516, 2763.8359, 45.1406, 0.25);
 	RemoveBuildingForPlayer(playerid, 3243, -850.4375, 2763.0313, 45.1406, 0.25);
 	//end
-	MyTD[playerid] = CreatePlayerTextDraw(playerid, 40.0, 140.0, "_~N~Example text!~N~_");
-	PlayerTextDrawUseBox(playerid, MyTD[playerid], 1);
-	PlayerTextDrawBoxColor(playerid, MyTD[playerid], 0x00000066); // Set the box color to a semi-transparent black
-	PlayerTextDrawAlignment(playerid, MyTD[playerid], 2);
 	TextDrawShowForPlayer(playerid,AreaMotd);
 	if(!IsPlayerNPC(playerid))
     	{
@@ -239,15 +315,14 @@ public OnPlayerConnect(playerid)
         if(!IsValidName(playerid))
         {
 		    SendClientMessage(playerid, GREY, "You have been kicked for having a Non-RP name.");
-		    INI_Remove("Accounts/None.ini");
+		    
 		    Kick(playerid);
 	    }
         else if(fexist(Accounts(playerid)))
         {
             GetPlayerIp(playerid, PlayerStat[playerid][LastIP], 21);
 
-      		PlayAudioStreamForPlayer(playerid, "http://dl.dropbox.com/u/26474886/OnPlayerConnection.mp3");
-        	SetTimerEx("DisableAudio", 5000, false, "is", 1337, "hello!");
+      		
 
             ClearChatForPlayer(playerid);
 
@@ -266,7 +341,7 @@ public OnPlayerConnect(playerid)
             ClearChatForPlayer(playerid);
 
             SendClientMessage(playerid, GREEN, "--------------------------------------------------------------------------------");
-            SendClientMessage(playerid, WHITE, "                 Welcome back to Basic Roleplay                      ");
+            SendClientMessage(playerid, WHITE, "                 Welcome to Basic Roleplay                           ");
             SendClientMessage(playerid, WHITE, "           Type a password below to register a new account.               ");
             SendClientMessage(playerid, WHITE, "          Don't forget to visit our website tobechanged.com                  ");
             SendClientMessage(playerid, GREEN, "--------------------------------------------------------------------------------");
@@ -280,80 +355,72 @@ public OnPlayerConnect(playerid)
 
 public OnPlayerDisconnect(playerid, reason)
 {
-		SavePlayerData(playerid);
+	SavePlayerData(playerid);
+	if(HospitalTimer[playerid])
+	{
+		KillTimer(HospitalTimer[playerid]);
+		HospitalTimer[playerid] = 0;
+	}
+	for(new v = 1; v < MAX_VEHICLES; v++)
+	{
+		if(VehicleLock[v] == playerid + 1) SetVehicleLock(v, 0);
+	}
+	static const reasons[][] = {"Timeout", "Leaving", "Kicked/Banned"};
+	if(0 <= reason < sizeof(reasons))
+	{
 		new str[128];
-        switch(reason)
-	    {
-		    case 0:
-			{
-			    format(str, sizeof(str), "%s has left the server (Timeout).", GetOOCName(playerid));
-			    SendNearByMessage(playerid, WHITE, str, 4);
-			}
-            case 1:
-			{
-				format(str, sizeof(str), "%s has left the server (Leaving).", GetOOCName(playerid));
-				SendNearByMessage(playerid, WHITE, str, 4);
-			}
-            case 2:
-            {
-				format(str, sizeof(str), "%s has left the server (Kicked/Banned).", GetOOCName(playerid));
-				SendNearByMessage(playerid, WHITE, str, 4);
-			}
-		}
-		return 1;
+		format(str, sizeof(str), "%s has left the server (%s).", GetOOCName(playerid), reasons[reason]);
+		SendNearByMessage(playerid, WHITE, str, 4.0);
+	}
+	return 1;
 }
 
 public OnPlayerSpawn(playerid)
 {
 	SetPlayerColor(playerid, WHITE);
- 	TogglePlayerControllable(playerid, 0);
- 	SetTimerEx("FreezeTimer", 1500, false, "i", playerid);
+ 	TogglePlayerControllable(playerid, false);
  	TextDrawHideForPlayer(playerid,AreaMotd);
+	if(RestoreVitals[playerid])
+	{
+		RestoreVitals[playerid] = false;
+		if(PlayerStat[playerid][Health] >= 1.0) SetPlayerHealth(playerid, PlayerStat[playerid][Health]);
+		SetPlayerArmour(playerid, PlayerStat[playerid][Armour]);
+	}
+	if(PlayerStat[playerid][Dead]) SendToHospital(playerid);
+	else if(!PlayerStat[playerid][InHospital]) SetTimerEx("FreezeTimer", 1500, false, "i", playerid);
 	return 1;
 }
 
 forward FreezeTimer(playerid);
 public FreezeTimer(playerid)
 {
-	TogglePlayerControllable(playerid,1);
+	TogglePlayerControllable(playerid, true);
 	return 1;
 }
-public OnPlayerDeath(playerid, killerid, reason)
+public OnPlayerDeath(playerid, killerid, WEAPON:reason)
 {
+	if(PlayerStat[playerid][Spawned]) PlayerStat[playerid][Dead] = 1;
+
 	return 1;
 }
 
 public OnVehicleSpawn(vehicleid)
 {
+	VehicleLock[vehicleid] = 0;
+
 	return 1;
 }
 
-public OnVehicleDeath(vehicleid, killerid)
+public SendNearByMessage(playerid, color, const str[], Float:radius)
 {
-	return 1;
-}
-
-public OnPlayerText(playerid, text[])
-{
-	return 1;
-}
-
-public SendNearByMessage(playerid, color, str[], Float:radius)
-{
-	new Float: PosX, Float: PosY, Float: PosZ;
-	for(new i = 0; i < MAX_PLAYERS; i++)
+	if(!PlayerStat[playerid][Spawned]) return 1;
+	new Float:x, Float:y, Float:z;
+	GetPlayerPos(playerid, x, y, z);
+	new world = GetPlayerVirtualWorld(playerid), interior = GetPlayerInterior(playerid);
+	foreach(new i : Player)
 	{
-		if(IsPlayerConnected(playerid) && PlayerStat[playerid][Spawned] == 1)
-	   	{
-	   		GetPlayerPos(playerid, PosX, PosY, PosZ);
-	   		if(IsPlayerInRangeOfPoint(i, radius, PosX, PosY, PosZ))
-	   		{
-			    if(GetPlayerVirtualWorld(playerid) == GetPlayerVirtualWorld(i) && GetPlayerInterior(playerid) == GetPlayerInterior(i))
-	    	    {
-	    			SendClientMessage(i, color, str);
-	    		}
-	    	}
-		}
+		if(IsPlayerInRangeOfPoint(i, radius, x, y, z) && GetPlayerVirtualWorld(i) == world && GetPlayerInterior(i) == interior)
+			SendClientMessage(i, color, str);
 	}
 	return 1;
 }
@@ -415,18 +482,7 @@ COMMAND:b(playerid, params[])
     return 1;
 }
 
-COMMAND:low(playerid, params[])
-{
-    if(PlayerStat[playerid][Dead] == 1 || PlayerStat[playerid][InHospital] == 1) return SendClientMessage(playerid, GREY, "You are unconscious.");
-	new message[128], str[128];
-    if(sscanf(params,"s[128]", message))return SendClientMessage(playerid, GREY, "USAGE: /l{ow} [message]");
-    if(strlen(message) < 1) return SendClientMessage(playerid, GREY, "Message is too short.");
-    if(strlen(message) > 100) return SendClientMessage(playerid, GREY, "Message is too long.");
-	format(str, sizeof(str), "[LOW]%s says: %s", GetICName(playerid),  message);
-    SendNearByMessage(playerid, GREY, str, 3);
-    ICLog(str);
-    return 1;
-}
+CMD:low(playerid, params[]) return cmd_l(playerid, params);
 
 COMMAND:l(playerid, params[])
 {
@@ -454,18 +510,7 @@ COMMAND:s(playerid, params[])
     return 1;
 }
 
-COMMAND:shout(playerid, params[])
-{
-    if(PlayerStat[playerid][Dead] == 1 || PlayerStat[playerid][InHospital] == 1) return SendClientMessage(playerid, GREY, "You are unconscious.");
-	new message[128], str[128];
-    if(sscanf(params,"s[128]", message))return SendClientMessage(playerid, GREY, "USAGE: /s{hout} [message]");
-    if(strlen(message) < 1) return SendClientMessage(playerid, GREY, "Message is too short.");
-    if(strlen(message) > 100) return SendClientMessage(playerid, GREY, "Message is too long.");
-	format(str, sizeof(str), "%s shouts: %s!", GetICName(playerid), message);
-    SendNearByMessage(playerid, WHITE, str, 7);
-    ICLog(str);
-    return 1;
-}
+CMD:shout(playerid, params[]) return cmd_s(playerid, params);
 
 COMMAND:w(playerid, params[])
 {
@@ -474,7 +519,7 @@ COMMAND:w(playerid, params[])
     if(sscanf(params,"us[128]", targetid, message))return SendClientMessage(playerid, GREY, "USAGE: /w{hisper} [playerid] [message]");
     if(targetid == playerid) return SendClientMessage(playerid, GREY, "You can't send a whisper to yourself.");
     if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, GREY, "Target ID not found.");
-    if(!IsPlayerInRangeOfPlayer(3, playerid, targetid)) return SendClientMessage(playerid, GREY, "Target ID is too far away.");
+    if(!IsPlayerInRangeOfPlayer(3.0, playerid, targetid)) return SendClientMessage(playerid, GREY, "Target ID is too far away.");
     if(strlen(message) < 1) return SendClientMessage(playerid, GREY, "Message is too short.");
     if(strlen(message) > 100) return SendClientMessage(playerid, GREY, "Message is too long.");
 	format(str, sizeof(str), "%s whispers to you: %s", GetICName(playerid), message);
@@ -486,74 +531,24 @@ COMMAND:w(playerid, params[])
     return 1;
 }
 
-COMMAND:whisper(playerid, params[])
-{
-    if(PlayerStat[playerid][Dead] == 1 || PlayerStat[playerid][InHospital] == 1) return SendClientMessage(playerid, GREY, "You are unconscious.");
-	new targetid, message[128], str[128];
-    if(sscanf(params,"us[128]", targetid, message))return SendClientMessage(playerid, GREY, "USAGE: /w{hisper} [playerid] [message]");
-    if(targetid == playerid) return SendClientMessage(playerid, GREY, "You can't send a whisper to yourself.");
-    if(!IsPlayerConnected(targetid)) return SendClientMessage(playerid, GREY, "Target ID not found.");
-    if(!IsPlayerInRangeOfPlayer(3, playerid, targetid)) return SendClientMessage(playerid, GREY, "Target ID is too far away.");
-    if(strlen(message) < 1) return SendClientMessage(playerid, GREY, "Message is too short.");
-    if(strlen(message) > 100) return SendClientMessage(playerid, GREY, "Message is too long.");
-	format(str, sizeof(str), "%s whispers to you: %s", GetICName(playerid), message);
-    SendClientMessage(targetid, WHITE, str);
-    format(str, sizeof(str), "you whispered to %s: %s", GetICName(targetid), message);
-    SendClientMessage(playerid, WHITE, str);
-    format(str, sizeof(str), "* %s whispers something to %s.",GetICName(playerid), GetICName(targetid));
-    SendNearByMessage(playerid, ACTION_COLOR, str, 5);
-    return 1;
-}
+CMD:whisper(playerid, params[]) return cmd_w(playerid, params);
 
 COMMAND:ahelp(playerid, params[])
 {
-	{
-	if(PlayerStat[playerid][AdminLevel] < 5) return SendClientMessage(playerid, GREY, "You can't use this command.");
-	}
-	if(PlayerStat[playerid][AdminLevel] == 1)
+	new level = PlayerStat[playerid][AdminLevel];
+	if(level < 1) return SendClientMessage(playerid, GREY, "You can't use this command.");
 	SendClientMessage(playerid, RED, "==== Administrator Commands ====");
-	SendClientMessage(playerid, GREEN, "Level 1.");
-	SendClientMessage(playerid, WHITE, "/kick, /ban, /goto, /setvirtualworld.");
-		
-	if(PlayerStat[playerid][AdminLevel] == 2)
-	SendClientMessage(playerid, RED, "==== Administrator Commands ====");
-	SendClientMessage(playerid, GREEN, "Level 1.");
-	SendClientMessage(playerid, WHITE, "/kick, /ban, /goto, /setvirtualworld.");
-	SendClientMessage(playerid, GREEN, "Level 2.");
-	SendClientMessage(playerid, WHITE, "/get.");
-	
-	if(PlayerStat[playerid][AdminLevel] == 3)
-	SendClientMessage(playerid, RED, "==== Administrator Commands ====");
-	SendClientMessage(playerid, GREEN, "Level 1.");
-	SendClientMessage(playerid, WHITE, "/kick, /ban, /goto, /setvirtualworld.");
-	SendClientMessage(playerid, GREEN, "Level 2.");
-	SendClientMessage(playerid, WHITE, "/get.");
-	SendClientMessage(playerid, GREEN, "Level 3.");
-	SendClientMessage(playerid, WHITE, "/gotopos.");
-
-	if(PlayerStat[playerid][AdminLevel] == 4)
-	SendClientMessage(playerid, RED, "==== Administrator Commands ====");
-	SendClientMessage(playerid, GREEN, "Level 1.");
-	SendClientMessage(playerid, WHITE, "/kick, /ban, /goto, /setvirtualworld.");
-	SendClientMessage(playerid, GREEN, "Level 2.");
-	SendClientMessage(playerid, WHITE, "/get.");
-	SendClientMessage(playerid, GREEN, "Level 3.");
-	SendClientMessage(playerid, WHITE, "/gotopos.");
-	SendClientMessage(playerid, GREEN, "Level 4.");
-	SendClientMessage(playerid, WHITE, "/makegangleader, /makeleader, /resetgang.");
-
-	if(PlayerStat[playerid][AdminLevel] == 5)
-	SendClientMessage(playerid, RED, "==== Administrator Commands ====");
-	SendClientMessage(playerid, GREEN, "Level 1.");
-	SendClientMessage(playerid, WHITE, "/kick, /ban, /goto, /setvirtualworld.");
-	SendClientMessage(playerid, GREEN, "Level 2.");
-	SendClientMessage(playerid, WHITE, "/get.");
-	SendClientMessage(playerid, GREEN, "Level 3.");
-	SendClientMessage(playerid, WHITE, "/gotopos.");
-	SendClientMessage(playerid, GREEN, "Level 4.");
-	SendClientMessage(playerid, WHITE, "/makegangleader, /makeleader, /resetgang.");
-	SendClientMessage(playerid, GREEN, "Level 5.");
-	SendClientMessage(playerid, WHITE, "/makeadmin, /gmx, /set.");
+	SendClientMessage(playerid, WHITE, "1: /a /kick /ban /goto /get /setvirtualworld /slap");
+	if(level >= 2) SendClientMessage(playerid, WHITE, "2: /freeze /unfreeze /announce");
+	if(level >= 3) SendClientMessage(playerid, WHITE, "3: /gotopos /unban");
+	if(level >= 4) SendClientMessage(playerid, WHITE, "4: /makegangleader /makeleader /resetgang");
+	if(level >= 5) SendClientMessage(playerid, WHITE, "5: /makeadmin /set /kickall /gmx");
+	return 1;
+}
+CMD:credits(playerid, params[])
+{
+	SendClientMessage(playerid, GOLD, "Basic Roleplay by " SPYDAH_TRADEMARK " / Haribo Inc.");
+	SendClientMessage(playerid, WHITE, "El Quebrados mapping additions are part of this gamemode.");
 	return 1;
 }
 
@@ -563,7 +558,7 @@ COMMAND:help(playerid, params[])
     return 1;
 }
 
-COMMAND:admins(playerid, targetid, params[])
+COMMAND:admins(playerid, params[])
 {
 	new str[128];
 	SendClientMessage(playerid, WHITE, "-------------------------");
@@ -580,29 +575,196 @@ COMMAND:admins(playerid, targetid, params[])
     return 1;
 }
 
+// Money
+
+CMD:pay(playerid, params[])
+{
+	new targetid, amount, str[128];
+	if(IsDown(playerid)) return SendClientMessage(playerid, GREY, "You are unconscious.");
+	if(sscanf(params, "ud", targetid, amount)) return SendClientMessage(playerid, GREY, "USAGE: /pay [playerid] [amount]");
+	if(!IsPlayerConnected(targetid) || !PlayerStat[targetid][Spawned]) return SendClientMessage(playerid, GREY, "Target ID not found.");
+	if(targetid == playerid) return SendClientMessage(playerid, GREY, "You can't pay yourself.");
+	if(!IsPlayerInRangeOfPlayer(3.0, playerid, targetid)) return SendClientMessage(playerid, GREY, "Target ID is too far away.");
+	if(amount < 1 || amount > PlayerStat[playerid][Money]) return SendClientMessage(playerid, GREY, "You don't have that much cash.");
+	GiveMoney(playerid, -amount);
+	GiveMoney(targetid, amount);
+	format(str, sizeof(str), "You paid $%d to %s.", amount, GetICName(targetid));
+	SendClientMessage(playerid, GREEN, str);
+	format(str, sizeof(str), "%s paid you $%d.", GetICName(playerid), amount);
+	SendClientMessage(targetid, GREEN, str);
+	return 1;
+}
+
+CMD:bank(playerid, params[]) return ShowBank(playerid);
+
+stock ShowBank(playerid)
+{
+	new str[128];
+	format(str, sizeof(str), "Bank: $%d | Cash: $%d | /deposit and /withdraw [amount]", PlayerStat[playerid][Bank], PlayerStat[playerid][Money]);
+	SendClientMessage(playerid, GREEN, str);
+	return 1;
+}
+
+CMD:deposit(playerid, params[])
+{
+	new amount;
+	if(IsDown(playerid)) return SendClientMessage(playerid, GREY, "You are unconscious.");
+	if(sscanf(params, "d", amount)) return SendClientMessage(playerid, GREY, "USAGE: /deposit [amount]");
+	if(amount < 1 || amount > PlayerStat[playerid][Money]) return SendClientMessage(playerid, GREY, "You don't have that much cash.");
+	GiveMoney(playerid, -amount);
+	PlayerStat[playerid][Bank] += amount;
+	return ShowBank(playerid);
+}
+
+CMD:withdraw(playerid, params[])
+{
+	new amount;
+	if(IsDown(playerid)) return SendClientMessage(playerid, GREY, "You are unconscious.");
+	if(sscanf(params, "d", amount)) return SendClientMessage(playerid, GREY, "USAGE: /withdraw [amount]");
+	if(amount < 1 || amount > PlayerStat[playerid][Bank]) return SendClientMessage(playerid, GREY, "You don't have that much in the bank.");
+	PlayerStat[playerid][Bank] -= amount;
+	GiveMoney(playerid, amount);
+	return ShowBank(playerid);
+}
+
+// Faction and gang: rank 5 and 6 lead
+
+CMD:invite(playerid, params[])
+{
+	new targetid, str[128];
+	if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, GREY, "USAGE: /invite [playerid]");
+	if(!IsPlayerConnected(targetid) || !PlayerStat[targetid][Spawned] || targetid == playerid) return SendClientMessage(playerid, GREY, "Target ID not found.");
+	if(PlayerStat[targetid][FactionID] || PlayerStat[targetid][GangID]) return SendClientMessage(playerid, GREY, "That player is already in a faction or gang.");
+	if(PlayerStat[playerid][FactionID] && PlayerStat[playerid][FactionRank] >= 5)
+	{
+		PlayerStat[targetid][BeingInvitedToFaction] = PlayerStat[playerid][FactionID];
+		format(str, sizeof(str), "%s invited you to the %s. Type /accept faction.", GetOOCName(playerid), GetFactionName(playerid));
+	}
+	else if(PlayerStat[playerid][GangID] && PlayerStat[playerid][GangRank] >= 5)
+	{
+		PlayerStat[targetid][BeingInvitedToGang] = PlayerStat[playerid][GangID];
+		format(str, sizeof(str), "%s invited you to a gang. Type /accept gang.", GetOOCName(playerid));
+	}
+	else return SendClientMessage(playerid, GREY, "You need rank 5 or 6 in a faction or gang.");
+	SendClientMessage(targetid, GOLD, str);
+	SendClientMessage(playerid, GOLD, "Invitation sent.");
+	return 1;
+}
+
+CMD:uninvite(playerid, params[])
+{
+	new targetid;
+	if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, GREY, "USAGE: /uninvite [playerid]");
+	if(!IsPlayerConnected(targetid) || targetid == playerid) return SendClientMessage(playerid, GREY, "Target ID not found.");
+	new faction = PlayerStat[playerid][FactionID], gang = PlayerStat[playerid][GangID];
+	if(faction && PlayerStat[targetid][FactionID] == faction && PlayerStat[playerid][FactionRank] >= 5 && PlayerStat[targetid][FactionRank] < PlayerStat[playerid][FactionRank])
+	{
+		PlayerStat[targetid][FactionID] = 0;
+		PlayerStat[targetid][FactionRank] = 0;
+	}
+	else if(gang && PlayerStat[targetid][GangID] == gang && PlayerStat[playerid][GangRank] >= 5 && PlayerStat[targetid][GangRank] < PlayerStat[playerid][GangRank])
+	{
+		PlayerStat[targetid][GangID] = 0;
+		PlayerStat[targetid][GangRank] = 0;
+		if(GangStat[gang][Members] > 0) GangStat[gang][Members]--;
+		SaveGang(gang);
+	}
+	else return SendClientMessage(playerid, GREY, "You can't remove that player.");
+	SendClientMessage(targetid, RED, "You have been removed from your faction or gang.");
+	SendClientMessage(playerid, GOLD, "Player removed.");
+	return 1;
+}
+
+CMD:rank(playerid, params[])
+{
+	new targetid, rank, str[128];
+	if(sscanf(params, "ud", targetid, rank)) return SendClientMessage(playerid, GREY, "USAGE: /rank [playerid] [1-5]");
+	if(!IsPlayerConnected(targetid) || targetid == playerid) return SendClientMessage(playerid, GREY, "Target ID not found.");
+	if(rank < 1) return SendClientMessage(playerid, GREY, "Invalid rank.");
+	new faction = PlayerStat[playerid][FactionID], gang = PlayerStat[playerid][GangID];
+	if(faction && PlayerStat[targetid][FactionID] == faction && PlayerStat[playerid][FactionRank] >= 5 && PlayerStat[targetid][FactionRank] < PlayerStat[playerid][FactionRank] && rank < PlayerStat[playerid][FactionRank])
+		PlayerStat[targetid][FactionRank] = rank;
+	else if(gang && PlayerStat[targetid][GangID] == gang && PlayerStat[playerid][GangRank] >= 5 && PlayerStat[targetid][GangRank] < PlayerStat[playerid][GangRank] && rank < PlayerStat[playerid][GangRank])
+		PlayerStat[targetid][GangRank] = rank;
+	else return SendClientMessage(playerid, GREY, "You can't give that player this rank.");
+	format(str, sizeof(str), "%s gave you rank %d.", GetOOCName(playerid), rank);
+	SendClientMessage(targetid, GOLD, str);
+	SendClientMessage(playerid, GOLD, "Rank changed.");
+	return 1;
+}
+
+CMD:f(playerid, params[])
+{
+	new str[144];
+	if(!PlayerStat[playerid][FactionID]) return SendClientMessage(playerid, GREY, "You are not in a faction.");
+	if(isnull(params)) return SendClientMessage(playerid, GREY, "USAGE: /f [message]");
+	format(str, sizeof(str), "** %s %s: %s", GetFactionRank(playerid), GetICName(playerid), params);
+	SendFactionMessage(playerid, PlayerStat[playerid][FactionID] == 1 ? COLOR_DMV : DOCTORS_RADIO, str);
+	return 1;
+}
+
+CMD:g(playerid, params[])
+{
+	new str[144];
+	if(!PlayerStat[playerid][GangID]) return SendClientMessage(playerid, GREY, "You are not in a gang.");
+	if(isnull(params)) return SendClientMessage(playerid, GREY, "USAGE: /g [message]");
+	format(str, sizeof(str), "** (%d) %s: %s", PlayerStat[playerid][GangRank], GetICName(playerid), params);
+	SendGangMessage(playerid, ORANGE, str);
+	return 1;
+}
+
+// Vehicles
+
+CMD:engine(playerid, params[])
+{
+	new vehicleid = GetPlayerVehicleID(playerid);
+	if(IsDown(playerid) || GetPlayerState(playerid) != PLAYER_STATE_DRIVER) return SendClientMessage(playerid, GREY, "You are not driving a vehicle.");
+	new bool:engine, bool:lights, bool:alarm, bool:doors, bool:bonnet, bool:boot, bool:objective, str[64];
+	GetVehicleParamsEx(vehicleid, engine, lights, alarm, doors, bonnet, boot, objective);
+	SetEngine(vehicleid, engine != true);
+	format(str, sizeof(str), "* %s %s the engine.", GetICName(playerid), engine == true ? ("stops") : ("starts"));
+	SendNearByMessage(playerid, ACTION_COLOR, str, 10);
+	return 1;
+}
+
+CMD:lock(playerid, params[])
+{
+	new vehicleid = IsPlayerInAnyVehicle(playerid) ? GetPlayerVehicleID(playerid) : LastCar[playerid];
+	new Float:x, Float:y, Float:z;
+	if(IsDown(playerid) || !vehicleid || !GetVehiclePos(vehicleid, x, y, z) || !IsPlayerInRangeOfPoint(playerid, 5.0, x, y, z))
+		return SendClientMessage(playerid, GREY, "You are not near the vehicle you drove last.");
+	if(IsDMVCar(vehicleid)) return SendClientMessage(playerid, GREY, "You can't lock a driving school car.");
+	if(VehicleLock[vehicleid] && VehicleLock[vehicleid] != playerid + 1) return SendClientMessage(playerid, GREY, "You don't have the key.");
+	new lock = VehicleLock[vehicleid] ? 0 : 1;
+	SetVehicleLock(vehicleid, lock ? playerid + 1 : 0);
+	SendClientMessage(playerid, GOLD, lock ? ("Vehicle locked.") : ("Vehicle unlocked."));
+	return 1;
+}
+
 // DMV Commands
 
 CMD:getlic(playerid, params[])
 {
-	if(PlayerStat[playerid][Logged] == 0)
-    if(!IsPlayerInRangeOfPoint(playerid,2.0,188.8443, 1738.0453, 4.3581)) return SendClientMessage(playerid, GREY, "You are not by the DMV desk.");
-    if(PlayerStat[playerid][CarLic]) return SendClientMessage(playerid, GREY, "You already have a drivers license.");
-    if(LicenseTest[playerid]) return SendClientMessage(playerid, GREY, "You have already started the drivers license test.");
-    if(PlayerStat[playerid][Money] < 100) return SendClientMessage(playerid, GREY, "You don't have enough money on you. ($100)");
-	//SetMoney(playerid, -100);
-	GiveMoney(playerid, -1000);
-	LicenseTest[playerid] =1;
-	CP[playerid] = 1;
-	SendClientMessage(playerid,COLOR_DMV,"* Drivers Center: Get into a car outside to begin the test.");
+	new str[96];
+	if(IsDown(playerid)) return SendClientMessage(playerid, GREY, "You are unconscious.");
+	if(PlayerStat[playerid][CarLic]) return SendClientMessage(playerid, GREY, "You already have a drivers license.");
+	if(LicenseTest[playerid]) return SendClientMessage(playerid, GREY, "You have already started the drivers license test.");
+	if(PlayerStat[playerid][Money] < DMV_FEE)
+	{
+		format(str, sizeof(str), "You don't have enough money on you. ($%d)", DMV_FEE);
+		return SendClientMessage(playerid, GREY, str);
+	}
+	GiveMoney(playerid, -DMV_FEE);
+	LicenseTest[playerid] = 1;
+	SendClientMessage(playerid, COLOR_DMV, "* Drivers Center: Get into a car outside to begin the test.");
 	return 1;
 }
-
 // Admin Commands.
 COMMAND:kickall(playerid, params[])
 {
 	new str[128];
 	if(PlayerStat[playerid][AdminLevel] < 5) return SendClientMessage(playerid, GREY, "You can't use this command.");
-	if(sscanf(params,"us[128]")) return SendClientMessage(playerid, GREY, "USAGE: /kickall");
+	
 	format(str, sizeof(str), "Admin %s has kicked everyone.", GetOOCName(playerid));
 	SendClientMessageToAll(RED, str);
 	AdminActionLog(str);
@@ -698,18 +860,15 @@ COMMAND:ban(playerid, params[])
     return 1;
 }
 
-COMMAND:gmx(playerid, targetid, params[])
+COMMAND:gmx(playerid, params[])
 {
 	if(PlayerStat[playerid][AdminLevel] < 5) return SendClientMessage(playerid, GREY, "You are not authorized to use this command.");
-	GMX(playerid);
-	new string[128];
-	for(new i = 0; i < MAX_PLAYERS; i++)
-	format(string, sizeof(string), "%s %s has issued a server restart, it will occur in 30 seconds.", GetAdminRank(playerid), GetOOCName(playerid));
-	SendClientMessageToAll(GOLD, string);
-	SetTimer("gmxtimer", 30000, false);
+	new str[128];
+	format(str, sizeof(str), "%s %s has issued a server restart, it will occur in 30 seconds.", GetAdminRank(playerid), GetOOCName(playerid));
+	SendClientMessageToAll(GOLD, str);
+	SetTimer("RestartServer", 30000, false);
 	return 1;
 }
-
 COMMAND:makegangleader(playerid, params[])
 {
 	new targetid, Gang, str[128];
@@ -725,9 +884,8 @@ COMMAND:makegangleader(playerid, params[])
     PlayerStat[targetid][GangRank] = 6;
     PlayerStat[targetid][FactionID] = 0;
     PlayerStat[targetid][FactionRank] = 0;
-    format(GangStat[PlayerStat[targetid][GangID]][GangFile], 60, "Gangs/Gang %d.ini", PlayerStat[targetid][GangID]);
-    format(GangStat[PlayerStat[targetid][GangID]][Leader], 60, "%s", GetOOCName(targetid));
-    if(INI_Open(GangStat[PlayerStat[targetid][GangID]][GangFile])) return INI_WriteString("Leader", GangStat[PlayerStat[targetid][GangID]][Leader]);
+    format(GangStat[Gang][Leader], 60, "%s", GetOOCName(targetid));
+    SaveGang(Gang);
     return 1;
 }
 
@@ -794,8 +952,8 @@ COMMAND:resetgang(playerid, params[])
 			if(IsPlayerConnected(i) && PlayerStat[i][GangID] == Gang)
 			{
 				SendClientMessage(i, RED, "You have been kicked from your gang by an admin");
-			    PlayerStat[playerid][GangID] = 0;
-                PlayerStat[playerid][GangRank] = 0;
+			    PlayerStat[i][GangID] = 0;
+                PlayerStat[i][GangRank] = 0;
             }
         }
 	}
@@ -815,7 +973,7 @@ COMMAND:goto(playerid, params[])
 	SetPlayerInterior(playerid, GetPlayerInterior(targetid));
 	SetPlayerVirtualWorld(playerid, GetPlayerVirtualWorld(targetid));
 	format(str, sizeof(str), "Teleported to %s.", GetOOCName(targetid));
-	SendClientMessageToAll(WHITE, str);
+	SendClientMessage(playerid, WHITE, str);
     return 1;
 }
 
@@ -872,7 +1030,7 @@ COMMAND:set(playerid, params[])
     }
     else if(!strcmp(item, "health", true))
     {
-		SetHealth(targetid, quantity);
+		SetHealth(targetid, float(quantity));
 		format(str, sizeof(str), "You have changed %s's health to %d.", GetOOCName(targetid), quantity);
 		SendClientMessage(playerid, RED, str);
 		format(str, sizeof(str), "An admin has set your health to %d.", quantity);
@@ -880,7 +1038,7 @@ COMMAND:set(playerid, params[])
     }
     else if(!strcmp(item, "armour", true))
     {
-		SetArmour(targetid, quantity);
+		SetArmour(targetid, float(quantity));
 		format(str, sizeof(str), "You have changed %s's armour to %d.", GetOOCName(targetid), quantity);
 		SendClientMessage(playerid, RED, str);
 		format(str, sizeof(str), "An admin has set your armour to %d.", quantity);
@@ -897,6 +1055,77 @@ COMMAND:set(playerid, params[])
     else return SendClientMessage(playerid, GREY, "Invalid Item.");
     return 1;
 }
+CMD:a(playerid, params[])
+{
+	new str[144];
+	if(PlayerStat[playerid][AdminLevel] < 1) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(isnull(params)) return SendClientMessage(playerid, GREY, "USAGE: /a [message]");
+	format(str, sizeof(str), "[Admin] %s %s: %s", GetAdminRank(playerid), GetOOCName(playerid), params);
+	for(new i = 0; i < MAX_PLAYERS; i++)
+	{
+		if(IsPlayerConnected(i) && PlayerStat[i][Logged] && PlayerStat[i][AdminLevel] >= 1) SendClientMessage(i, ORANGE, str);
+	}
+	return 1;
+}
+
+CMD:slap(playerid, params[])
+{
+	new targetid, str[128], Float:x, Float:y, Float:z;
+	if(PlayerStat[playerid][AdminLevel] < 1) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, GREY, "USAGE: /slap [playerid]");
+	if(!IsAdminTarget(playerid, targetid)) return 1;
+	GetPlayerPos(targetid, x, y, z);
+	SetPlayerPos(targetid, x, y, z + 5.0);
+	format(str, sizeof(str), "Admin %s has slapped %s.", GetOOCName(playerid), GetOOCName(targetid));
+	SendClientMessageToAll(RED, str);
+	AdminActionLog(str);
+	return 1;
+}
+
+CMD:freeze(playerid, params[])
+{
+	new targetid;
+	if(PlayerStat[playerid][AdminLevel] < 2) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, GREY, "USAGE: /freeze [playerid]");
+	return SetFrozenByAdmin(playerid, targetid, 1);
+}
+
+CMD:unfreeze(playerid, params[])
+{
+	new targetid;
+	if(PlayerStat[playerid][AdminLevel] < 2) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(sscanf(params, "u", targetid)) return SendClientMessage(playerid, GREY, "USAGE: /unfreeze [playerid]");
+	return SetFrozenByAdmin(playerid, targetid, 0);
+}
+
+CMD:announce(playerid, params[])
+{
+	new str[144];
+	if(PlayerStat[playerid][AdminLevel] < 2) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(isnull(params)) return SendClientMessage(playerid, GREY, "USAGE: /announce [message]");
+	format(str, sizeof(str), "[Announcement] %s", params);
+	SendClientMessageToAll(GOLD, str);
+	AdminActionLog(str);
+	return 1;
+}
+
+CMD:unban(playerid, params[])
+{
+	new name[MAX_PLAYER_NAME], path[64], str[128];
+	if(PlayerStat[playerid][AdminLevel] < 3) return SendClientMessage(playerid, GREY, "You can't use this command.");
+	if(sscanf(params, "s[24]", name)) return SendClientMessage(playerid, GREY, "USAGE: /unban [Firstname_Lastname]");
+	// The name becomes a file name: nothing that could leave the Accounts folder.
+	if(strfind(name, ".") != -1 || strfind(name, "/") != -1 || strfind(name, "\\") != -1) return SendClientMessage(playerid, GREY, "Invalid name.");
+	format(path, sizeof(path), "Accounts/%s.ini", name);
+	if(!fexist(path) || !INI_Open(path)) return SendClientMessage(playerid, GREY, "There is no account with that name.");
+	INI_WriteInt("Banned", 0);
+	INI_Save();
+	INI_Close();
+	format(str, sizeof(str), "Admin %s has unbanned %s.", GetOOCName(playerid), name);
+	SendClientMessage(playerid, RED, str);
+	AdminActionLog(str);
+	return 1;
+}
 // End Admin Commands
 
 COMMAND:accept(playerid, params[])
@@ -910,6 +1139,8 @@ COMMAND:accept(playerid, params[])
 		if(PlayerStat[playerid][BeingInvitedToFaction] == 0) return SendClientMessage(playerid, GREY, "Nobody invited you to join a faction.");
 		PlayerStat[playerid][FactionID] = PlayerStat[playerid][BeingInvitedToFaction];
 		PlayerStat[playerid][FactionRank] = 1;
+		PlayerStat[playerid][BeingInvitedToFaction] = 0;
+
         if(PlayerStat[playerid][FactionID] == 1)
 	    {
 	        format(str, sizeof(str), "%s has accepted to join the Department of Corrections, welcome!", GetOOCName(playerid));
@@ -928,6 +1159,8 @@ COMMAND:accept(playerid, params[])
 		if(PlayerStat[playerid][BeingInvitedToGang] == 0) return SendClientMessage(playerid, GREY, "Nobody invited you to join a gang.");
 		PlayerStat[playerid][GangID] = PlayerStat[playerid][BeingInvitedToGang];
 		PlayerStat[playerid][GangRank] = 1;
+		PlayerStat[playerid][BeingInvitedToGang] = 0;
+
 		format(str, sizeof(str), "%s has accepted to join %s, Welcome!", GetOOCName(playerid), GangStat[PlayerStat[playerid][GangID]][GangName]);
         SendGangMessage(playerid, GangStat[PlayerStat[playerid][GangID]][Color], str);
         GangStat[PlayerStat[playerid][GangID]][Members] += 1;
@@ -942,14 +1175,11 @@ COMMAND:accept(playerid, params[])
 	return 1;
 }
 
-forward gmxtimer(playerid);
-public gmxtimer(playerid)
+forward RestartServer();
+public RestartServer()
 {
-    foreach(Player, i)
-    {
-       	GMX1[i] = 1;
-       	SavePlayerData(playerid);
-    }
+	foreach(new i : Player) SavePlayerData(i);
+	for(new g = 1; g < MAX_GANGS; g++) SaveGang(g);
 	SendRconCommand("gmx");
 }
 
@@ -967,288 +1197,59 @@ public OnPlayerEnterVehicle(playerid, vehicleid, ispassenger)
 		    else
 		    {
 		        SendClientMessage(playerid, COLOR_DMV, "* GPS: Finish the test by driving through all of the checkpoints,around fort carson back to the DMV.");
-		        SetPlayerCheckpoint(playerid,-1260.7194,2694.6663,49.8266,5);
+		        ShowRoutePoint(playerid, 0);
 		        SendClientMessage(playerid, RED, "Do not exit your car otherwise your test will be failed and will have to be re-done");
 		    }
 		}
-		else if(IsSDCar(vehicleid) && PlayerStat[playerid][FactionID] != 1)
-	    {
-		    new Float:pos[3];
-		    GetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SendClientMessage(playerid, GOLD, " This vehicle is restricted to the EQSD faction.");
-	    }
-	    else if(IsEMSCar(vehicleid) && PlayerStat[playerid][FactionID] != 2)
-	    {
-		    new Float:pos[3];
-		    GetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SendClientMessage(playerid, GOLD, " This vehicle is restricted to the EQ-EMS faction.");
-	    }
-	    else if(IsGOVCar(vehicleid) && PlayerStat[playerid][FactionID] != 3)
-	    {
-		    new Float:pos[3];
-		    GetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SetPlayerPos(playerid, pos[0], pos[1], pos[2]);
-		    SendClientMessage(playerid, GOLD, " This vehicle is restricted to the Governement faction.");
-	    }
+		else if(IsSDCar(vehicleid) && PlayerStat[playerid][FactionID] != 1) KeepOut(playerid, "This vehicle is restricted to the EQSD faction.");
+		else if(IsEMSCar(vehicleid) && PlayerStat[playerid][FactionID] != 2) KeepOut(playerid, "This vehicle is restricted to the EQ-EMS faction.");
+		else if(IsGOVCar(vehicleid) && PlayerStat[playerid][FactionID] != 3) KeepOut(playerid, "This vehicle is restricted to the Government faction.");
 		return 1;
 }
-
 public OnPlayerExitVehicle(playerid, vehicleid)
 {
 	if(LicenseTest[playerid])
 	{
-		DisablePlayerCheckpoint(playerid);
-		LicenseTest[playerid] = 0;
-		CP[playerid] = 0;
-		SetVehicleToRespawn(GetPlayerVehicleID(playerid));
+		EndDrivingTest(playerid, vehicleid);
 		SendClientMessage(playerid, COLOR_DMV, "* Driving Center: You have left your car, therefore your test has been failed.");
 	}
-	/*if(LicenseTestP[playerid])
-	{
-		DisablePlayerCheckpoint(playerid);
-		LicenseTestP[playerid] = 0;
-		CPFly[playerid] = 0;
-		SetVehicleToRespawn(GetPlayerVehicleID(playerid));
-		SendClientMessage(playerid, COLOR_LIGHTBLUE, "* Pilot Center: You have left your maverick, therefore your test has been failed.");
-	}*/
-	if(PlayerStat[playerid][FactionID] == 0)
-	{
-	    LastCar[playerid] = vehicleid;
-	}
+	LastCar[playerid] = vehicleid;
 	return 1;
 }
 
-public OnPlayerStateChange(playerid, newstate, oldstate)
+public OnPlayerStateChange(playerid, PLAYER_STATE:newstate, PLAYER_STATE:oldstate)
 {
+	if(newstate == PLAYER_STATE_DRIVER)
+	{
+		new vehicleid = GetPlayerVehicleID(playerid);
+		if(IsBicycle(vehicleid)) SetEngine(vehicleid, true);
+		else SendClientMessage(playerid, GREY, "Use /engine to start or stop the engine.");
+		LastCar[playerid] = vehicleid;
+	}
+
 	return 1;
 }
 
 public OnPlayerEnterCheckpoint(playerid)
 {
-if(CP[playerid] == 1) // Drivers License Test
+	new step = CP[playerid] - 1;
+	if(step < 0) return 1;
+	if(!IsPlayerInRangeOfPoint(playerid, 5.0, DrivingRoute[step][0], DrivingRoute[step][1], DrivingRoute[step][2])) return 1;
+	if(step < sizeof(DrivingRoute) - 1)
 	{
-		if(IsPlayerInRangeOfPoint(playerid,5,-1260.7194,2694.6663,49.8266)) // Checkpoint 1
-		{
-		    SetPlayerCheckpoint(playerid,-1317.6917,2660.4553,49.9034,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1317.6917,2660.4553,49.9034)) // Checkpoint 2
-		{
-		    SetPlayerCheckpoint(playerid,-1374.3701,2610.0176,53.8429,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1374.3701,2610.0176,53.8429)) // Checkpoint 3
-		{
-			SetPlayerCheckpoint(playerid,-1413.9224,2603.1677,55.4211,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1413.9224,2603.1677,55.4211)) // Checkpoint 4
-		{
-			SetPlayerCheckpoint(playerid,-1439.6835,2673.0615,55.4306,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1439.6835,2673.0615,55.4306)) // Checkpoint 5
-		{
-			SetPlayerCheckpoint(playerid,-1483.0125,2673.7649,55.4350,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1483.0125,2673.7649,55.4350)) // Checkpoint 6
-		{
-			SetPlayerCheckpoint(playerid,-1532.4152,2673.7100,55.4324,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1532.4152,2673.7100,55.4324)) // Checkpoint 7
-		{
-			SetPlayerCheckpoint(playerid,-1548.4847,2612.7024,55.4332,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1548.4847,2612.7024,55.4332)) // Checkpoint 8
-		{
-			SetPlayerCheckpoint(playerid,-1527.3284,2548.5583,55.4337,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1527.3284,2548.5583,55.4337)) // Checkpoint 9
-		{
-			SetPlayerCheckpoint(playerid,-1493.8063,2586.9353,55.4354,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1493.8063,2586.9353,55.4354)) // Checkpoint 10
-		{
-			SetPlayerCheckpoint(playerid,-1438.9851,2598.8762,55.4351,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1438.9851,2598.8762,55.4351)) // Checkpoint 11
-		{
-			SetPlayerCheckpoint(playerid,-1391.0577,2599.1448,55.2371,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1391.0577,2599.1448,55.2371)) // Checkpoint 12
-		{
-			SetPlayerCheckpoint(playerid,-1422.2595,2510.6897,61.6368,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1422.2595,2510.6897,61.6368)) // Checkpoint 13
-		{
-			SetPlayerCheckpoint(playerid,-1408.8035,2293.3911,54.7593,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1408.8035,2293.3911,54.7593)) // Checkpoint 14
-		{
-			SetPlayerCheckpoint(playerid,-1345.4774,2115.6318,48.5341,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1345.4774,2115.6318,48.5341)) // Checkpoint 15
-		{
-			SetPlayerCheckpoint(playerid,-1326.6051,1981.4150,50.9583,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1326.6051,1981.4150,50.9583)) // Checkpoint 16
-		{
-			SetPlayerCheckpoint(playerid,-1183.9515,1807.6354,40.4953,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1183.9515,1807.6354,40.4953)) // Checkpoint 17
-		{
-			SetPlayerCheckpoint(playerid,-1045.7943,1843.8173,55.6865,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1045.7943,1843.8173,55.6865)) // Checkpoint 18
-		{
-			SetPlayerCheckpoint(playerid,-893.6824,1790.1135,59.8250,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-893.6824,1790.1135,59.8250)) // Checkpoint 19
-		{
-			SetPlayerCheckpoint(playerid,-870.5801,1929.3770,59.8574,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-870.5801,1929.3770,59.8574)) // Checkpoint 20
-		{
-			SetPlayerCheckpoint(playerid,-497.8629,1985.6002,59.9409,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-497.8629,1985.6002,59.9409)) // Checkpoint 21
-		{
-			SetPlayerCheckpoint(playerid,-401.4277,2077.2068,61.4113,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-401.4277,2077.2068,61.4113)) // Checkpoint 22
-		{
-			SetPlayerCheckpoint(playerid,-459.3476,1979.6223,79.9793,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-459.3476,1979.6223,79.9793)) // Checkpoint 23
-		{
-			SetPlayerCheckpoint(playerid,-470.2452,1784.1230,74.0922,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-470.2452,1784.1230,74.0922)) // Checkpoint 24
-		{
-			SetPlayerCheckpoint(playerid,-430.1774,1871.5712,62.1439,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-430.1774,1871.5712,62.1439)) // Checkpoint 25
-		{
-			SetPlayerCheckpoint(playerid,-404.9424,1744.2050,41.7759,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-404.9424,1744.2050,41.7759)) // Checkpoint 26
-		{
-			SetPlayerCheckpoint(playerid,-377.3472,1293.5734,24.5122,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-377.3472,1293.5734,24.5122)) // Checkpoint 27
-		{
-			SetPlayerCheckpoint(playerid,-110.0201,1251.7935,15.9808,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-110.0201,1251.7935,15.9808)) // Checkpoint 28
-		{
-			SetPlayerCheckpoint(playerid,173.5700,1143.9146,13.9842,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,173.5700,1143.9146,13.9842)) // Checkpoint 29
-		{
-			SetPlayerCheckpoint(playerid,255.5711,1214.2163,15.3655,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,255.5711,1214.2163,15.3655)) // Checkpoint 30
-		{
-			SetPlayerCheckpoint(playerid,376.8543,1492.8822,8.9911,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,376.8543,1492.8822,8.9911)) // Checkpoint 31
-		{
-			SetPlayerCheckpoint(playerid,505.5781,1659.4467,13.1762,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,505.5781,1659.4467,13.1762)) // Checkpoint 32
-		{
-			SetPlayerCheckpoint(playerid,584.1212,1819.5228,13.6795,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,584.1212,1819.5228,13.6795)) // Checkpoint 33
-		{
-			SetPlayerCheckpoint(playerid,608.7386,2048.9285,36.2321,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,608.7386,2048.9285,36.2321)) // Checkpoint 34
-		{
-			SetPlayerCheckpoint(playerid,509.9402,2357.4634,29.8565,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,509.9402,2357.4634,29.8565)) // Checkpoint 35
-		{
-			SetPlayerCheckpoint(playerid,273.9745,2288.2498,24.7684,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,273.9745,2288.2498,24.7684)) // Checkpoint 36
-		{
-			SetPlayerCheckpoint(playerid,-13.2794,2302.7749,24.5106,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-13.2794,2302.7749,24.5106)) // Checkpoint 37
-		{
-			SetPlayerCheckpoint(playerid,-521.4971,2428.2092,58.3551,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-521.4971,2428.2092,58.3551)) // Checkpoint 39
-		{
-			SetPlayerCheckpoint(playerid,-730.0899,2615.9016,67.4429,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-730.0899,2615.9016,67.4429)) // Checkpoint 40
-		{
-			SetPlayerCheckpoint(playerid,-696.9487,2684.7356,56.3441,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-696.9487,2684.7356,56.3441)) // Checkpoint 41
-		{
-			SetPlayerCheckpoint(playerid,-761.1194,2696.5459,47.9677,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-761.1194,2696.5459,47.9677)) // Checkpoint 42
-		{
-			SetPlayerCheckpoint(playerid,-775.5515,2720.2551,45.0647,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-775.5515,2720.2551,45.0647)) // Checkpoint 43
-		{
-			SetPlayerCheckpoint(playerid,-1049.2953,2709.6973,45.6144,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1049.2953,2709.6973,45.6144)) // Checkpoint 44
-		{
-			SetPlayerCheckpoint(playerid,-1270.4656,2671.1289,48.4106,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1270.4656,2671.1289,48.4106)) // Checkpoint 45
-		{
-			SetPlayerCheckpoint(playerid,-1267.1816,2697.7236,49.8040,5);
-		}
-		else if(IsPlayerInRangeOfPoint(playerid,5,-1267.1816,2697.7236,49.8040)) // Checkpoint 46 aka end
-		{
-		    new Float:Health1;
-		    GetVehicleHealth(GetPlayerVehicleID(playerid), Health1);
-		    if(Health1 > 900)
-			{
-				DisablePlayerCheckpoint(playerid);
-				PlayerStat[playerid][CarLic] = 1;
-				LicenseTest[playerid] = 0;
-				CP[playerid] = 0;
-				SetVehicleToRespawn(GetPlayerVehicleID(playerid));
-				SendClientMessage(playerid, COLOR_DMV, "* Driving Center: You have successfully passed the test and received your license.");
-			}
-			else
-			{
-				DisablePlayerCheckpoint(playerid);
-				LicenseTest[playerid] = 0;
-				CP[playerid] = 0;
-				SetVehicleToRespawn(GetPlayerVehicleID(playerid));
-				SendClientMessage(playerid, COLOR_DMV, "* Driving Center: You have damaged your vehicle hardly, therefore you failed the test.");
-			}
-		}
-		else DisablePlayerCheckpoint(playerid);
-}
-return 1;
-}
+		ShowRoutePoint(playerid, step + 1);
+		return 1;
+	}
 
-public OnPlayerLeaveCheckpoint(playerid)
-{
-	return 1;
-}
-
-public OnPlayerEnterRaceCheckpoint(playerid)
-{
-	return 1;
-}
-
-public OnPlayerLeaveRaceCheckpoint(playerid)
-{
-	return 1;
-}
-
-public OnRconCommand(cmd[])
-{
+	new vehicleid = GetPlayerVehicleID(playerid), Float:health;
+	GetVehicleHealth(vehicleid, health);
+	if(health > 900.0)
+	{
+		PlayerStat[playerid][CarLic] = 1;
+		SendClientMessage(playerid, COLOR_DMV, "* Driving Center: You have successfully passed the test and received your license.");
+	}
+	else SendClientMessage(playerid, COLOR_DMV, "* Driving Center: Your vehicle is badly damaged, therefore you failed the test.");
+	EndDrivingTest(playerid, vehicleid);
 	return 1;
 }
 
@@ -1256,91 +1257,7 @@ public OnPlayerRequestSpawn(playerid)
 {
 	SetPlayerCameraPos(playerid, -1356.9288, 2561.1094, 110.3804);
 	SetPlayerCameraLookAt(playerid, -1357.8594, 2561.5381, 109.9032);
-	SetPlayerInterior(playerid, 0);
-    SetPlayerVirtualWorld(playerid, playerid+0);
-	TogglePlayerControllable(playerid, false);
-	if(PlayerStat[playerid][Logged] == 1 && PlayerStat[playerid][FullyRegistered] == 1) return LoadPlayerData(playerid);
-	return 1;
-}
-
-public OnObjectMoved(objectid)
-{
-	return 1;
-}
-
-public OnPlayerObjectMoved(playerid, objectid)
-{
-	return 1;
-}
-
-public OnPlayerPickUpPickup(playerid, pickupid)
-{
-	return 1;
-}
-
-public OnVehicleMod(playerid, vehicleid, componentid)
-{
-	return 1;
-}
-
-public OnVehiclePaintjob(playerid, vehicleid, paintjobid)
-{
-	return 1;
-}
-
-public OnVehicleRespray(playerid, vehicleid, color1, color2)
-{
-	return 1;
-}
-
-public OnPlayerSelectedMenuRow(playerid, row)
-{
-	return 1;
-}
-
-public OnPlayerExitedMenu(playerid)
-{
-	return 1;
-}
-
-public OnPlayerInteriorChange(playerid, newinteriorid, oldinteriorid)
-{
-	return 1;
-}
-
-public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
-{
-	return 1;
-}
-
-public OnRconLoginAttempt(ip[], password[], success)
-{
-	return 1;
-}
-
-public OnPlayerUpdate(playerid)
-{
-	return 1;
-}
-
-public OnPlayerStreamIn(playerid, forplayerid)
-{
-	return 1;
-}
-
-public OnPlayerStreamOut(playerid, forplayerid)
-{
-	return 1;
-}
-
-public OnVehicleStreamIn(vehicleid, forplayerid)
-{
-	return 1;
-}
-
-public OnVehicleStreamOut(vehicleid, forplayerid)
-{
-	return 1;
+	return EnterWorld(playerid);
 }
 
 public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
@@ -1386,7 +1303,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 				TogglePlayerControllable(playerid, false);
 				SetPlayerInterior(playerid, 0);
                 SetPlayerVirtualWorld(playerid, playerid+0);
-                SetSpawnInfo(playerid, 0, 0, -1418.7278,2655.7954,55.8359, 0, 0, 0, 0, 0, 0, 0); // Spawn after register.
+                SetSpawn(playerid, 0, -1418.7278, 2655.7954, 55.8359, 0.0); // Spawn after register.
                 SpawnPlayer(playerid);
                 SetPlayerCameraPos(playerid, -1414.0009, 2602.2549, 65.1973);
 				SetPlayerCameraLookAt(playerid, -1415.0255, 2602.2366, 64.9850);
@@ -1434,7 +1351,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                     TogglePlayerControllable(playerid, false);
                     SetPlayerInterior(playerid, 0);
                     SetPlayerVirtualWorld(playerid, playerid+0);
-                    SetSpawnInfo(playerid, 0, 0, -1418.7278,2655.7954,55.8359, 0, 0, 0, 0, 0, 0, 0);
+                    SetSpawn(playerid, 0, -1418.7278, 2655.7954, 55.8359, 0.0);
                     SpawnPlayer(playerid);
                     SetPlayerCameraPos(playerid, -1495.7522, 2677.9976, 65.7733);
                     SetPlayerCameraLookAt(playerid, -1495.7023, 2676.9744, 65.5859);
@@ -1517,7 +1434,9 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 			}
             else if(INI_Open(Accounts(playerid)))
 			{
-                INI_WriteString("Age", inputtext);
+                INI_WriteInt("Age", strval(inputtext));
+                INI_WriteInt("Gender", PlayerStat[playerid][Gender]);
+                INI_WriteInt("LastSkin", PlayerStat[playerid][LastSkin]);
                 INI_WriteInt("FullyRegistered", 1);
 				SendClientMessage(playerid, GREY, "Alright, you can spawn now, Have fun roleplaying and don't forget to check our website tobechanged.com.");
 				INI_Save();
@@ -1535,7 +1454,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
         	{
 				case 0:
 				{
-                    ShowPlayerDialog(playerid, DIALOG_MSG, DIALOG_STYLE_MSGBOX, "General Commands", "/stats, /admins, /me, /do, (/w)hisper, (/s)hout, (/l)ow, /b.", "Select", "Quit");
+                    ShowPlayerDialog(playerid, DIALOG_MSG, DIALOG_STYLE_MSGBOX, "General Commands", "/stats /admins /me /do /w /s /l /b\n/pay /bank /deposit /withdraw\n/invite /accept /uninvite /rank /f /g\n/engine /lock /getlic /credits", "Select", "Quit");
 				}
 				case 1:
 				{
@@ -1581,7 +1500,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
         	{
 				case 0:
 				{
-                    ShowPlayerDialog(playerid, DIALOG_MSG, DIALOG_STYLE_MSGBOX, "GMX Spawn", "Whenever you use /gmx it won't save the playerstat, so neither the quit positions.", "Select", "Quit");
+                    ShowPlayerDialog(playerid, DIALOG_MSG, DIALOG_STYLE_MSGBOX, "GMX Spawn", "Fixed: /gmx saves every player and gang.", "Select", "Quit");
 				}
 				case 1:
 				{
@@ -1707,26 +1626,6 @@ public LoadObjects()
 	return 1;
 }
 
-public OnPlayerClickPlayer(playerid, clickedplayerid, source)
-{
-	//ShowPlayerDialog
-	return 1;
-}
-
-stock GMX(playerid)
-{
-	SavePlayerData(playerid);
-	for(new i = 0; i < MAX_PLAYERS; i++)
-	{
-		SavePlayerData(i);
-	}
-	for(new g = 1; g < MAX_GANGS; g++)
-	{
-		SaveGang(g);
-	}
-    return 1;
-}
-
 stock IsValidName(playerid)
 {
     new CheckName[MAX_PLAYER_NAME];
@@ -1758,6 +1657,8 @@ stock HasPassword()
     return 0;
 }
 
+#pragma warning push
+#pragma warning disable 214, 234
 stock StorePassword(password[])
 {
     new salt[17], hash[65];
@@ -1788,6 +1689,138 @@ stock CheckPassword(password[])
         return 1;
     }
     return 0;
+}
+#pragma warning pop
+
+stock IsDown(playerid)
+{
+    return PlayerStat[playerid][Dead] || PlayerStat[playerid][InHospital] || PlayerStat[playerid][Tased] || PlayerStat[playerid][Cuffed];
+}
+
+stock SendToHospital(playerid)
+{
+    PlayerStat[playerid][Dead] = 0;
+    PlayerStat[playerid][InHospital] = 1;
+    SetPlayerInterior(playerid, 0);
+    SetPlayerVirtualWorld(playerid, 0);
+    SetPlayerPos(playerid, HOSPITAL_X, HOSPITAL_Y, HOSPITAL_Z);
+    SetCameraBehindPlayer(playerid);
+    SetMoney(playerid, PlayerStat[playerid][Money]);
+    TogglePlayerControllable(playerid, false);
+    SendClientMessage(playerid, GREY, "You are recovering in the hospital. This takes 30 seconds.");
+    HospitalTimer[playerid] = SetTimerEx("LeaveHospital", HOSPITAL_TIME * 1000, false, "i", playerid);
+}
+
+public LeaveHospital(playerid)
+{
+    HospitalTimer[playerid] = 0;
+    if(!IsPlayerConnected(playerid) || !PlayerStat[playerid][InHospital]) return 1;
+    PlayerStat[playerid][InHospital] = 0;
+
+    // Cash first, then the bank; never below zero.
+    new cash = PlayerStat[playerid][Money] < HOSPITAL_BILL ? PlayerStat[playerid][Money] : HOSPITAL_BILL;
+    if(cash < 0) cash = 0;
+    new rest = HOSPITAL_BILL - cash;
+    if(rest > PlayerStat[playerid][Bank]) rest = PlayerStat[playerid][Bank];
+    GiveMoney(playerid, -cash);
+    PlayerStat[playerid][Bank] -= rest;
+
+    SetHealth(playerid, 100.0);
+    TogglePlayerControllable(playerid, true);
+    new str[64];
+    format(str, sizeof(str), "You are discharged. Hospital bill: $%d.", cash + rest);
+    SendClientMessage(playerid, GREEN, str);
+    return 1;
+}
+
+public PayTimer()
+{
+    new str[96];
+    for(new i = 0; i < MAX_PLAYERS; i++)
+    {
+        if(!IsPlayerConnected(i) || !PlayerStat[i][Spawned]) continue;
+        if(++PlayerStat[i][PayMinutes] < PAY_MINUTES) continue;
+        PlayerStat[i][PayMinutes] = 0;
+        new salary = PlayerStat[i][FactionID] ? SALARY_FACTION : SALARY_CIVILIAN;
+        PlayerStat[i][Bank] += salary;
+        format(str, sizeof(str), "Paycheck: $%d has been added to your bank account.", salary);
+        SendClientMessage(i, GREEN, str);
+    }
+    return 1;
+}
+
+stock SetEngine(vehicleid, bool:on)
+{
+    new bool:engine, bool:lights, bool:alarm, bool:doors, bool:bonnet, bool:boot, bool:objective;
+    GetVehicleParamsEx(vehicleid, engine, lights, alarm, doors, bonnet, boot, objective);
+    SetVehicleParamsEx(vehicleid, on, lights, alarm, doors, bonnet, boot, objective);
+}
+
+stock SetVehicleLock(vehicleid, owner)
+{
+    new bool:engine, bool:lights, bool:alarm, bool:doors, bool:bonnet, bool:boot, bool:objective;
+    VehicleLock[vehicleid] = owner;
+    GetVehicleParamsEx(vehicleid, engine, lights, alarm, doors, bonnet, boot, objective);
+    SetVehicleParamsEx(vehicleid, engine, lights, alarm, owner != 0, bonnet, boot, objective);
+}
+
+stock IsBicycle(vehicleid)
+{
+    new model = GetVehicleModel(vehicleid);
+    return model == 481 || model == 509 || model == 510;
+}
+
+// Connected, and not a higher admin than yourself; says why not.
+stock IsAdminTarget(playerid, targetid)
+{
+    if(!IsPlayerConnected(targetid))
+    {
+        SendClientMessage(playerid, GREY, "Target ID not found.");
+        return 0;
+    }
+    if(PlayerStat[targetid][AdminLevel] > PlayerStat[playerid][AdminLevel])
+    {
+        SendClientMessage(playerid, GREY, "Target ID has a higher admin level.");
+        return 0;
+    }
+    return 1;
+}
+
+stock SetFrozenByAdmin(playerid, targetid, frozen)
+{
+    new str[128];
+    if(!IsAdminTarget(playerid, targetid)) return 1;
+    TogglePlayerControllable(targetid, frozen == 0);
+    format(str, sizeof(str), "Admin %s has %s %s.", GetOOCName(playerid), frozen ? ("frozen") : ("unfrozen"), GetOOCName(targetid));
+    SendClientMessage(playerid, RED, str);
+    SendClientMessage(targetid, RED, str);
+    AdminActionLog(str);
+    return 1;
+}
+
+// Already in the game: spawn with what is in memory.
+stock RespawnLoaded(playerid)
+{
+    SetSpawn(playerid, PlayerStat[playerid][LastSkin], PlayerStat[playerid][LastX], PlayerStat[playerid][LastY], PlayerStat[playerid][LastZ], PlayerStat[playerid][LastA]);
+    SetPlayerVirtualWorld(playerid, 0);
+    SpawnPlayer(playerid);
+    return 1;
+}
+
+// Behind class selection: in the game already, or load the account that just logged in.
+stock EnterWorld(playerid)
+{
+    SetPlayerInterior(playerid, 0);
+    SetPlayerVirtualWorld(playerid, playerid);
+    TogglePlayerControllable(playerid, false);
+    if(PlayerStat[playerid][Spawned]) return RespawnLoaded(playerid);
+    if(PlayerStat[playerid][Logged] == 1 && PlayerStat[playerid][FullyRegistered] == 1) return LoadPlayerData(playerid);
+    return 1;
+}
+
+stock SetSpawn(playerid, skin, Float:x, Float:y, Float:z, Float:angle)
+{
+    SetSpawnInfo(playerid, 0, skin, x, y, z, angle, WEAPON_FIST, 0, WEAPON_FIST, 0, WEAPON_FIST, 0);
 }
 
 stock ClearChatForPlayer(playerid)
@@ -1820,7 +1853,7 @@ stock ResetPlayer(playerid)
     LicenseTest[playerid] = 0;
     CP[playerid] = 0;
     LastCar[playerid] = 0;
-    GMX1[playerid] = 0;
+    RestoreVitals[playerid] = false;
     return 1;
 }
 
@@ -1860,23 +1893,13 @@ stock GiveMoney(playerid, money)
 
 stock GetAdminRank(playerid)
 {
-	new Rank[60];
-    if(PlayerStat[playerid][AdminLevel] >= 1)
-    {
-    	if(PlayerStat[playerid][AdminLevel] == 1) format(Rank, sizeof(Rank), "Moderator");
-     	if(PlayerStat[playerid][AdminLevel] == 2) format(Rank, sizeof(Rank), "Administrator");
-      	if(PlayerStat[playerid][AdminLevel] == 3) format(Rank, sizeof(Rank), "Administrator");
-       	if(PlayerStat[playerid][AdminLevel] == 4) format(Rank, sizeof(Rank), "Head Administrator");
-        if(PlayerStat[playerid][AdminLevel] == 5) format(Rank, sizeof(Rank), "Management");
-        if(PlayerStat[playerid][AdminLevel] == 1338) format(Rank, sizeof(Rank), "Management");
-	}
-	else
-	{
-	    Rank = "None";
-	}
-	return Rank;
+    static const ranks[][] = {"None", "Moderator", "Administrator", "Administrator", "Head Administrator", "Management"};
+    new rank[24], level = PlayerStat[playerid][AdminLevel];
+    if(level < 0) level = 0;
+    if(level >= sizeof(ranks)) level = sizeof(ranks) - 1;
+    strcat(rank, ranks[level]);
+    return rank;
 }
-
 stock GetGender(playerid)
 {
 	new PlayerGender[60];
@@ -1892,40 +1915,25 @@ stock GetGender(playerid)
 	return PlayerGender;
 }
 
-stock AdminActionLog(str[])
+stock WriteLog(const file[], const str[])
 {
-    new File:lFile = fopen("Logs/Admin Actions Log.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
+    new File:handle = fopen(file, io_append);
+    if(!handle) return 0; // no Logs folder
+    new line[178], year, month, day, hour, minute, second;
+    getdate(year, month, day);
+    gettime(hour, minute, second);
+    format(line, sizeof(line), "[%02d/%02d/%d %02d:%02d:%02d] %s\r\n", day, month, year, hour, minute, second, str);
+    fwrite(handle, line);
+    fclose(handle);
     return 1;
 }
 
-stock BanLog(str[])
-{
-    new File:lFile = fopen("Logs/Ban Log.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
-    return 1;
-}
-
+stock AdminActionLog(const str[]) return WriteLog("Logs/Admin Actions Log.txt", str);
+stock BanLog(const str[]) return WriteLog("Logs/Ban Log.txt", str);
+stock ICLog(const str[]) return WriteLog("Logs/ICLog.txt", str);
+stock OOCLog(const str[]) return WriteLog("Logs/OOCLog.txt", str);
+stock FactionChatLog(const str[]) return WriteLog("Logs/Faction Chat Log.txt", str);
+stock GangChatLog(const str[]) return WriteLog("Logs/Gang Chat Log.txt", str);
 stock IsPlayerInRangeOfPlayer(Float:radius,playerid,targetid)
 {
 	if(IsPlayerConnected(playerid) && IsPlayerConnected(targetid))
@@ -1938,40 +1946,6 @@ stock IsPlayerInRangeOfPlayer(Float:radius,playerid,targetid)
   		}
 	}
 	return 0;
-}
-
-stock ICLog(str[])
-{
-    new File:lFile = fopen("Logs/ICLog.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
-    return 1;
-}
-
-stock OOCLog(str[])
-{
-    new File:lFile = fopen("Logs/OOCLog.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
-    return 1;
 }
 
 stock GetGangRank(playerid)
@@ -2030,93 +2004,29 @@ stock GetGangName(playerid)
 
 stock GetFactionName(playerid)
 {
-	new Faction[60];
-    if(PlayerStat[playerid][FactionID] >= 1)
-    {
-       if(PlayerStat[playerid][FactionID] == 1) format(Faction, sizeof(Faction), "El Quebrados Sheriff's Department");
-       if(PlayerStat[playerid][FactionID] == 2) format(Faction, sizeof(Faction), "El Quebrados Medical Department");
-	}
-	else
-	{
-	    Faction = "None";
-	}
-	return Faction;
+    static const names[][] = {"None", "El Quebrados Sheriff's Department", "El Quebrados Medical Department", "El Quebrados Government"};
+    new name[60], faction = PlayerStat[playerid][FactionID];
+    if(faction < 0 || faction >= sizeof(names)) faction = 0;
+    strcat(name, names[faction]);
+    return name;
 }
-// FACTION RANKNAMES
+
 stock GetFactionRank(playerid)
 {
-	new Rank[60];
-    if(PlayerStat[playerid][FactionID] >= 1)
+    static const ranks[3][6][] =
     {
-       if(PlayerStat[playerid][FactionID] == 1)
-       {
-           if(PlayerStat[playerid][FactionRank] == 1) format(Rank, sizeof(Rank), "Cadet");
-           if(PlayerStat[playerid][FactionRank] == 2) format(Rank, sizeof(Rank), "Officer");
-           if(PlayerStat[playerid][FactionRank] == 3) format(Rank, sizeof(Rank), "Sergeant");
-           if(PlayerStat[playerid][FactionRank] == 4) format(Rank, sizeof(Rank), "Lieutenant");
-           if(PlayerStat[playerid][FactionRank] == 5) format(Rank, sizeof(Rank), "Deputy Sheriff III");
-           if(PlayerStat[playerid][FactionRank] == 6) format(Rank, sizeof(Rank), "Sheriff");
-       }
-       else if(PlayerStat[playerid][FactionID] == 2)
-       {
-           if(PlayerStat[playerid][FactionRank] == 1) format(Rank, sizeof(Rank), "Trail Doctor");
-           if(PlayerStat[playerid][FactionRank] == 2) format(Rank, sizeof(Rank), "Junior Doctor");
-           if(PlayerStat[playerid][FactionRank] == 3) format(Rank, sizeof(Rank), "Doctor");
-           if(PlayerStat[playerid][FactionRank] == 4) format(Rank, sizeof(Rank), "Senior Doctor");
-           if(PlayerStat[playerid][FactionRank] == 5) format(Rank, sizeof(Rank), "Head Doctor");
-           if(PlayerStat[playerid][FactionRank] == 6) format(Rank, sizeof(Rank), "Senior Head Doctor");
-       }
-       else if(PlayerStat[playerid][FactionID] == 3)
-       {
-           if(PlayerStat[playerid][FactionRank] == 1) format(Rank, sizeof(Rank), "City Council Employee");
-           if(PlayerStat[playerid][FactionRank] == 2) format(Rank, sizeof(Rank), "City Hall Security");
-           if(PlayerStat[playerid][FactionRank] == 3) format(Rank, sizeof(Rank), "City Tax Employee");
-           if(PlayerStat[playerid][FactionRank] == 4) format(Rank, sizeof(Rank), "Bodyguard");
-           if(PlayerStat[playerid][FactionRank] == 5) format(Rank, sizeof(Rank), "Deputy Mayor");
-           if(PlayerStat[playerid][FactionRank] == 6) format(Rank, sizeof(Rank), "Mayor");
-       }
-	}
-	else
-	{
-	    Rank = "None";
-	}
-	return Rank;
+        {"Cadet", "Officer", "Sergeant", "Lieutenant", "Deputy Sheriff III", "Sheriff"},
+        {"Trial Doctor", "Junior Doctor", "Doctor", "Senior Doctor", "Head Doctor", "Senior Head Doctor"},
+        {"City Council Employee", "City Hall Security", "City Tax Employee", "Bodyguard", "Deputy Mayor", "Mayor"}
+    };
+    new rank[24] = "None", faction = PlayerStat[playerid][FactionID], step = PlayerStat[playerid][FactionRank];
+    if(1 <= faction <= 3 && 1 <= step <= 6)
+    {
+        rank[0] = '\0';
+        strcat(rank, ranks[faction - 1][step - 1]);
+    }
+    return rank;
 }
-
-stock FactionChatLog(str[])
-{
-    new File:lFile = fopen("Logs/Faction Chat Log.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
-    return	 1;
-}
-
-stock GangChatLog(str[])
-{
-    new File:lFile = fopen("Logs/Gang Chat Log.txt", io_append);
-    new logData[178];
-    new Hour, Minute, Second;
-    new Day, Month, Year;
-
-    gettime(Hour, Minute, Second);
-    getdate(Year, Month, Day);
-
-    format(logData, sizeof(logData),"[%02d/%02d/%02d %02d:%02d:%02d] %s \r\n", Day, Month, Year, Hour, Minute, Second, str);
-    fwrite(lFile, logData);
-
-    fclose(lFile);
-    return 1;
-}
-
 stock LoadStaticVehicles()
 {
     // DMV Vehicles
@@ -2134,47 +2044,48 @@ stock LoadStaticVehicles()
 	SDCar[5] = AddStaticVehicle(598,-1411.6382,2658.4075,55.4144,180.6694,141,1); // SDCar6
 	SDCar[6] = AddStaticVehicle(598,-1411.4790,2626.3538,55.4334,358.9143,141,1); // SDCar7
 	
-	AddStaticVehicleEx(598, -1356.9288, 2561.1094 ,105.4719, 0.0000, 141, 1, 100000000000000000); // Car1
+	AddStaticVehicleEx(598, -1356.9288, 2561.1094 ,105.4719, 0.0000, 141, 1, -1); // Police car on the roof of the class selection
 	print("Static vehicles loaded.");
 	return 1;
 }
 
-stock IsDMVCar(vehicleid)
+stock InList(vehicleid, const list[], size = sizeof(list))
 {
-    for(new i=0; i<5; i++)
+    if(!vehicleid) return 0;
+    for(new i = 0; i < size; i++)
     {
-        if(vehicleid == DMVCar[i]) return 1;
+        if(vehicleid == list[i]) return 1;
     }
     return 0;
 }
 
-stock IsGOVCar(vehicleid)
+stock IsDMVCar(vehicleid) return InList(vehicleid, DMVCar);
+stock IsSDCar(vehicleid) return InList(vehicleid, SDCar);
+stock IsEMSCar(vehicleid) return InList(vehicleid, EMSCar);
+stock IsGOVCar(vehicleid) return InList(vehicleid, GOVCar);
+
+// Setting the position again cancels getting into the vehicle.
+stock KeepOut(playerid, const reason[])
 {
-    for(new i=0; i<5; i++)
-    {
-        if(vehicleid == GOVCar[i]) return 1;
-    }
-    return 0;
+    new Float:x, Float:y, Float:z;
+    GetPlayerPos(playerid, x, y, z);
+    SetPlayerPos(playerid, x, y, z);
+    SendClientMessage(playerid, GOLD, reason);
 }
 
-stock IsEMSCar(vehicleid)
+stock ShowRoutePoint(playerid, step)
 {
-    for(new i=0; i<5; i++)
-    {
-        if(vehicleid == EMSCar[i]) return 1;
-    }
-    return 0;
+    CP[playerid] = step + 1;
+    SetPlayerCheckpoint(playerid, DrivingRoute[step][0], DrivingRoute[step][1], DrivingRoute[step][2], 5.0);
 }
 
-stock IsSDCar(vehicleid)
+stock EndDrivingTest(playerid, vehicleid)
 {
-    for(new i=0; i<5; i++)
-    {
-        if(vehicleid == SDCar[i]) return 1;
-    }
-    return 0;
+    DisablePlayerCheckpoint(playerid);
+    LicenseTest[playerid] = 0;
+    CP[playerid] = 0;
+    if(vehicleid) SetVehicleToRespawn(vehicleid);
 }
-
 stock KickAll()
 {
     for(new i = 0; i < MAX_PLAYERS; i++)
@@ -2194,6 +2105,9 @@ public NewPlayerData(playerid)
         INI_WriteInt("Gender",0);
         INI_WriteInt("LastSkin",50);
         INI_WriteInt("Money",5000);
+        INI_WriteInt("Bank",0);
+        INI_WriteInt("PayMinutes",0);
+        INI_WriteInt("Hospital",0);
         INI_WriteString("LastIP",PlayerStat[playerid][LastIP]);
         
         INI_WriteFloat("LastX",-1418.7278);
@@ -2262,6 +2176,9 @@ public SavePlayerData(playerid)
             INI_WriteString("LastIP",PlayerStat[playerid][LastIP]);
 
             INI_WriteInt("Money",PlayerStat[playerid][Money]);
+            INI_WriteInt("Bank",PlayerStat[playerid][Bank]);
+            INI_WriteInt("PayMinutes",PlayerStat[playerid][PayMinutes]);
+            INI_WriteInt("Hospital",PlayerStat[playerid][Dead] || PlayerStat[playerid][InHospital]);
             INI_WriteInt("LastSkin",PlayerStat[playerid][LastSkin]);
 
             GetPlayerPos(playerid, PlayerStat[playerid][LastX], PlayerStat[playerid][LastY], PlayerStat[playerid][LastZ]);
@@ -2271,6 +2188,10 @@ public SavePlayerData(playerid)
             INI_WriteFloat("LastY",PlayerStat[playerid][LastY]);
             INI_WriteFloat("LastZ",PlayerStat[playerid][LastZ]);
             INI_WriteFloat("LastA",PlayerStat[playerid][LastA]);
+            GetPlayerHealth(playerid, PlayerStat[playerid][Health]);
+            GetPlayerArmour(playerid, PlayerStat[playerid][Armour]);
+
+
             
             INI_WriteInt("GangID",PlayerStat[playerid][GangID]);
 			INI_WriteInt("GangRank",PlayerStat[playerid][GangRank]);
@@ -2296,12 +2217,9 @@ public SavePlayerData(playerid)
 
 public LoadPlayerData(playerid)
 {
+    if(PlayerStat[playerid][Logged] == 0) return 0;
     if(INI_Open(Accounts(playerid)))
 	{
-        if(PlayerStat[playerid][Logged] == 0)
-        {
-		    return 0;
-	    }
 
         PlayerStat[playerid][Banned] = INI_ReadInt("Banned");
         PlayerStat[playerid][FullyRegistered] = INI_ReadInt("FullyRegistered");
@@ -2319,7 +2237,7 @@ public LoadPlayerData(playerid)
 			SendClientMessage(playerid, GREY, "You are not fully registered, You must answer your gender and age.");
             ShowPlayerDialog(playerid, DIALOG_GENDER, DIALOG_STYLE_LIST, "Are you a male or a female?","Male\nFemale","Next","Quit");
             SetPlayerInterior(playerid, 0);
-            SetSpawnInfo(playerid, 0, 0, -1418.7278,2655.7954,55.8359, 0, 0, 0, 0, 0, 0, 0);
+            SetSpawn(playerid, 0, -1418.7278, 2655.7954, 55.8359, 0.0);
             SetPlayerVirtualWorld(playerid, playerid+0);
             SpawnPlayer(playerid);
             SetPlayerCameraPos(playerid, -2247.4417, -2195.0356, 82.7396);
@@ -2332,6 +2250,9 @@ public LoadPlayerData(playerid)
             PlayerStat[playerid][Gender] = INI_ReadInt("Gender");
 
             PlayerStat[playerid][Money] = INI_ReadInt("Money");
+            PlayerStat[playerid][Bank] = INI_ReadInt("Bank");
+            PlayerStat[playerid][PayMinutes] = INI_ReadInt("PayMinutes");
+            PlayerStat[playerid][Dead] = INI_ReadInt("Hospital");
             PlayerStat[playerid][LastSkin] = INI_ReadInt("LastSkin");
 
             PlayerStat[playerid][AdminLevel] = INI_ReadInt("AdminLevel");
@@ -2351,17 +2272,18 @@ public LoadPlayerData(playerid)
             PlayerStat[playerid][LastZ] = INI_ReadFloat("LastZ");
             PlayerStat[playerid][LastA] = INI_ReadFloat("LastA");
 
-			SetSpawnInfo(playerid, 0, PlayerStat[playerid][LastSkin], PlayerStat[playerid][LastX], PlayerStat[playerid][LastY], PlayerStat[playerid][LastZ], PlayerStat[playerid][LastA], 0, 0, 0, 0, 0, 0);
+			SetSpawn(playerid, PlayerStat[playerid][LastSkin], PlayerStat[playerid][LastX], PlayerStat[playerid][LastY], PlayerStat[playerid][LastZ], PlayerStat[playerid][LastA]);
+            SetPlayerVirtualWorld(playerid, 0);
+            RestoreVitals[playerid] = true;
             SpawnPlayer(playerid);
 
             PlayerStat[playerid][Spawned] = 1;
             SetMoney(playerid, PlayerStat[playerid][Money]);
             SetCameraBehindPlayer(playerid);
-            TogglePlayerControllable(playerid, 0);
-            SetTimerEx("LoadingObjects", 1000, false, "d", playerid);
+            TogglePlayerControllable(playerid, false);
+            
 
 		}
-        INI_Save();
         INI_Close();
     }
 	return 1;
@@ -2373,23 +2295,22 @@ public ShowStatsForPlayer(playerid, targetid)
 	SendClientMessage(targetid, GREEN, "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------");
 	format(str, 128, "Name: %s | IP: %s | Gender: %s | Age: %d.", GetICName(playerid), PlayerStat[playerid][LastIP], GetGender(playerid), PlayerStat[playerid][Age]);
 	SendClientMessage(targetid, GREY, str);
-	format(str, 128, "Admin Level: %d ((%s)) | Times Kicked: %d | Times Banned: %d.", PlayerStat[playerid][AdminLevel], PlayerStat[playerid][TimesKicked], PlayerStat[playerid][TimesBanned]);
+	format(str, 128, "Admin Level: %d ((%s)) | Times Kicked: %d | Times Banned: %d.", PlayerStat[playerid][AdminLevel], GetAdminRank(playerid), PlayerStat[playerid][TimesKicked], PlayerStat[playerid][TimesBanned]);
 	SendClientMessage(targetid, GREY, str);
-    format(str, 128, "Money $%d | Bank Account: $%d | Next Paycheck: $%d.", PlayerStat[playerid][Money]);
+    format(str, 128, "Money $%d | Bank Account: $%d | Next Paycheck: %d min.", PlayerStat[playerid][Money], PlayerStat[playerid][Bank], PAY_MINUTES - PlayerStat[playerid][PayMinutes]);
 	SendClientMessage(targetid, GREY, str);
 	SendClientMessage(targetid, GREEN, "------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------");
 }
 
-public SendFactionMessage(playerid, color, str[])
+public SendFactionMessage(playerid, color, const str[])
 {
-	for(new i = 0; i < MAX_PLAYERS; i++)
+	new faction = PlayerStat[playerid][FactionID];
+	if(!faction) return 1;
+	foreach(new i : Player)
 	{
-		if(IsPlayerConnected(i) && PlayerStat[playerid][FactionID] == PlayerStat[i][FactionID])
-		{
-            SendClientMessage(i, color, str);
-            FactionChatLog(str);
-        }
-    }
+		if(PlayerStat[i][FactionID] == faction) SendClientMessage(i, color, str);
+	}
+	FactionChatLog(str);
 	return 1;
 }
 
@@ -2416,7 +2337,6 @@ public LoadGangs()
 
            GangStat[i][Color] = INI_ReadInt("Color");
 
-           INI_Save();
            INI_Close();
         }
     }
@@ -2424,15 +2344,14 @@ public LoadGangs()
 	return 1;
 }
 
-public SendGangMessage(playerid, color, str[])
+public SendGangMessage(playerid, color, const str[])
 {
-	for(new i = 0; i < MAX_PLAYERS; i++)
+	new gang = PlayerStat[playerid][GangID];
+	if(!gang) return 1;
+	foreach(new i : Player)
 	{
-		if(IsPlayerConnected(i) && PlayerStat[playerid][GangID] == PlayerStat[i][GangID])
-		{
-            SendClientMessage(i, color, str);
-            GangChatLog(str);
-        }
-    }
+		if(PlayerStat[i][GangID] == gang) SendClientMessage(i, color, str);
+	}
+	GangChatLog(str);
 	return 1;
 }
