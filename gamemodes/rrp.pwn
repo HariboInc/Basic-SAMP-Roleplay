@@ -176,6 +176,8 @@ public OnPlayerRequestClass(playerid, classid)
 
 public OnPlayerConnect(playerid)
 {
+	ResetPlayer(playerid);
+
 	// El Quabrados Additions.
     RemoveBuildingForPlayer(playerid, 3297, -1493.8359, 2688.9922, 56.6484, 0.25);
 	RemoveBuildingForPlayer(playerid, 3299, -1518.0313, 2698.5938, 55.2109, 0.25);
@@ -356,7 +358,8 @@ public SendNearByMessage(playerid, color, str[], Float:radius)
 	return 1;
 }
 
-public OnPlayerCommandText(playerid, cmdtext[])
+// zcmd calls this before every command; returning 0 blocks it.
+public OnPlayerCommandReceived(playerid, cmdtext[])
 {
 	if(PlayerStat[playerid][Logged] == 0)
 	{
@@ -372,8 +375,8 @@ public OnPlayerCommandText(playerid, cmdtext[])
 	{
 		SendClientMessage(playerid, GREY, "You must be spawned.");
 		return 0;
- 	}
-    else return 1;
+	}
+	return 1;
 }
 
 COMMAND:stats(playerid, params[])
@@ -1342,8 +1345,9 @@ public OnVehicleStreamOut(vehicleid, forplayerid)
 
 public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 {
-	if(dialogid == DIALOG_REGISTER)
+    if(dialogid == DIALOG_REGISTER)
     {
+        if(PlayerStat[playerid][Logged]) return 1;
         if(!response)
         {
             SendClientMessage(playerid, GREY, "You didn't register.");
@@ -1368,12 +1372,15 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 			}
             else if(INI_Open(Accounts(playerid)))
 			{
-				new str[128];
-				INI_WriteString("Password", inputtext);
+				if(HasPassword())
+				{
+					INI_Close();
+					return Kick(playerid);
+				}
+				StorePassword(inputtext);
 				INI_Save();
 				INI_Close();
                 SendClientMessage(playerid, GREY, "You have successfully created an account and auto logged in.");
-                format(str, sizeof(str), "%s", PlayerStat[playerid][Password]);
                 NewPlayerData(playerid);
 				PlayerStat[playerid][Logged] = 1;
 				TogglePlayerControllable(playerid, false);
@@ -1389,69 +1396,74 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
     }
     if(dialogid == DIALOG_LOGIN)
     {
+        if(PlayerStat[playerid][Logged]) return 1;
         if(!response)
         {
             SendClientMessage(playerid, GREY, "You didn't log in.");
-		    Kick(playerid);
-		}
-        if(response)
+            return Kick(playerid);
+        }
+        // strcmp() calls an empty string equal to anything, so it must stop here.
+        if(!strlen(inputtext))
         {
-            if(!strlen(inputtext))
+            return ShowPlayerDialog(playerid, DIALOG_LOGIN, DIALOG_STYLE_PASSWORD, "Log In","You have entered an invalid password.\nPlease input this account password to log in.","Login","Quit");
+        }
+        if(INI_Open(Accounts(playerid)))
+        {
+            if(!HasPassword())
             {
-                ShowPlayerDialog(playerid, DIALOG_LOGIN, DIALOG_STYLE_PASSWORD, "Log In","You have entered an invalid password.\nPlease input this account password to log in.","Login","Quit");
+                // A file without a password is not an account yet.
+                INI_Close();
+                return ShowPlayerDialog(playerid, DIALOG_REGISTER, DIALOG_STYLE_INPUT,"Registering","Welcome to Basic Roleplay.\nInput your password below to register a new account.","Register","Quit");
             }
-            if(INI_Open(Accounts(playerid)))
-		    {
-                INI_ReadString(PlayerStat[playerid][Password],"Password",20);
-		        if(strcmp(inputtext,PlayerStat[playerid][Password],false))
-				{
-				   if(PlayerStat[playerid][WrongPw] == 1)
-				   {
-                       SendClientMessage(playerid, GREY, "You have been kicked for not entering the correct password.");
-				       Kick(playerid);
-				   }
-				   else
-				   {
-					   ShowPlayerDialog(playerid, DIALOG_LOGIN, DIALOG_STYLE_PASSWORD, "Log In","You have entered an incorrect password.\nPlease input this account password to log in.","Login","Quit");
-                       SendClientMessage(playerid, GREY, "You only have one last chance to enter this account password or you'll get kicked.");
-                       PlayerStat[playerid][WrongPw] = 1;
-                       TogglePlayerControllable(playerid, false);
-				       SetPlayerInterior(playerid, 0);
-                       SetPlayerVirtualWorld(playerid, playerid+0);
-                       SetSpawnInfo(playerid, 0, 0, -1418.7278,2655.7954,55.8359, 0, 0, 0, 0, 0, 0, 0);
-                       SpawnPlayer(playerid);
-                       SetPlayerCameraPos(playerid, -1495.7522, 2677.9976, 65.7733);
-					   SetPlayerCameraLookAt(playerid, -1495.7023, 2676.9744, 65.5859);
-				   }
+            new good = CheckPassword(inputtext);
+            if(good) INI_Save();
+            INI_Close();
+
+            if(!good)
+            {
+                if(PlayerStat[playerid][WrongPw] == 1)
+                {
+                    SendClientMessage(playerid, GREY, "You have been kicked for not entering the correct password.");
+                    Kick(playerid);
                 }
                 else
-				{
+                {
+                    ShowPlayerDialog(playerid, DIALOG_LOGIN, DIALOG_STYLE_PASSWORD, "Log In","You have entered an incorrect password.\nPlease input this account password to log in.","Login","Quit");
+                    SendClientMessage(playerid, GREY, "You only have one last chance to enter this account password or you'll get kicked.");
+                    PlayerStat[playerid][WrongPw] = 1;
+                    TogglePlayerControllable(playerid, false);
+                    SetPlayerInterior(playerid, 0);
+                    SetPlayerVirtualWorld(playerid, playerid+0);
+                    SetSpawnInfo(playerid, 0, 0, -1418.7278,2655.7954,55.8359, 0, 0, 0, 0, 0, 0, 0);
+                    SpawnPlayer(playerid);
+                    SetPlayerCameraPos(playerid, -1495.7522, 2677.9976, 65.7733);
+                    SetPlayerCameraLookAt(playerid, -1495.7023, 2676.9744, 65.5859);
+                }
+            }
+            else
+            {
+                new str[128];
+                format(str, sizeof(str), "Welcome Back %s.", GetOOCName(playerid));
+                SendClientMessage(playerid, GREEN, str);
+                format(str, sizeof(str), "~w~Welcome Back ~n~~y~ %s", GetOOCName(playerid));
+                GameTextForPlayer(playerid, str, 3000, 1);
+                SendClientMessage(playerid, GREEN, SERVER_MOTD);
 
-				    new str[128];
-				    format(str, sizeof(str), "Welcome Back %s.", GetOOCName(playerid));
-				    SendClientMessage(playerid, GREEN, str);
-				    format(str, sizeof(str), "~w~Welcome Back ~n~~y~ %s", GetOOCName(playerid));
-	                GameTextForPlayer(playerid, str, 3000, 1);
-				    SendClientMessage(playerid, GREEN, SERVER_MOTD);
+                PlayerStat[playerid][Logged] = 1;
+                LoadPlayerData(playerid);
 
-                    if(PlayerStat[playerid][GangID] >= 1)
-					{
-                        format(str, sizeof(str), "Gang MOTD: %s", GangStat[PlayerStat[playerid][GangID]][MOTD]);
-				        SendClientMessage(playerid, GangStat[PlayerStat[playerid][GangID]][Color], str);
-				    }
-				    
-				    PlayerStat[playerid][Logged] = 1;
-				    LoadPlayerData(playerid);
-
-				    INI_Save();
-                    INI_Close();
-
-				}
+                // After loading: only now the gang of this player is known.
+                if(PlayerStat[playerid][GangID] >= 1)
+                {
+                    format(str, sizeof(str), "Gang MOTD: %s", GangStat[PlayerStat[playerid][GangID]][MOTD]);
+                    SendClientMessage(playerid, GangStat[PlayerStat[playerid][GangID]][Color], str);
+                }
             }
         }
-	}
+    }
     if(dialogid == DIALOG_GENDER)
     {
+        if(!PlayerStat[playerid][Logged]) return 1;
         if(!response)
         {
             SendClientMessage(playerid, GREY, "Please select 'Male' or 'Female' ");
@@ -1480,6 +1492,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
     }
     if(dialogid == DIALOG_AGE)
     {
+        if(!PlayerStat[playerid][Logged]) return 1;
         if(!response)
         {
             SendClientMessage(playerid, GREY, "You need to type your age and press on 'Next'");
@@ -1736,6 +1749,47 @@ stock Accounts(playerid)
   return PlayerAcc;
 }
 
+// The three functions below work on the account file that is open.
+stock HasPassword()
+{
+    new value[128];
+    if(INI_ReadString(value, "PasswordHash") && strlen(value) == 64) return 1;
+    if(INI_ReadString(value, "Password") && strlen(value) >= 3) return 1;
+    return 0;
+}
+
+stock StorePassword(password[])
+{
+    new salt[17], hash[65];
+    for(new i = 0; i < 16; i++)
+    {
+        new r = random(36);
+        salt[i] = r < 10 ? '0' + r : 'a' + r - 10;
+    }
+    SHA256_PassHash(password, salt, hash, sizeof(hash));
+    INI_WriteString("Salt", salt);
+    INI_WriteString("PasswordHash", hash);
+    INI_RemoveEntry("Password");
+}
+
+// An account from before the hashes is converted at its first good login.
+stock CheckPassword(password[])
+{
+    new stored[128], salt[128], hash[65];
+    if(INI_ReadString(stored, "PasswordHash") && strlen(stored) == 64)
+    {
+        INI_ReadString(salt, "Salt");
+        SHA256_PassHash(password, salt, hash, sizeof(hash));
+        return !strcmp(hash, stored, false);
+    }
+    if(INI_ReadString(stored, "Password") && strlen(stored) >= 3 && !strcmp(password, stored, false))
+    {
+        StorePassword(password);
+        return 1;
+    }
+    return 0;
+}
+
 stock ClearChatForPlayer(playerid)
 {
     for (new c = 0; c < 150; c++)
@@ -1758,11 +1812,15 @@ stock GetOOCName(playerid)
 	return OOCName;
 }
 
+// Player IDs are reused: nothing of the previous player may stay behind.
 stock ResetPlayer(playerid)
 {
-    PlayerStat[playerid][Spawned] = 0;
-	PlayerStat[playerid][Logged] = 0;
-    PlayerStat[playerid][WrongPw] = 0;
+    new empty[PlayerInfo];
+    PlayerStat[playerid] = empty;
+    LicenseTest[playerid] = 0;
+    CP[playerid] = 0;
+    LastCar[playerid] = 0;
+    GMX1[playerid] = 0;
     return 1;
 }
 
@@ -2192,6 +2250,9 @@ stock SaveGang(gangid)
 
 public SavePlayerData(playerid)
 {
+    // Only a player who logged in and whose account was loaded; else the file would get somebody else's data.
+    if(!IsPlayerConnected(playerid) || PlayerStat[playerid][Logged] != 1 || PlayerStat[playerid][Spawned] != 1) return 1;
+
     if(INI_Open(Accounts(playerid)))
     {
 		if(PlayerStat[playerid][FullyRegistered] == 1)
